@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fleet Researcher"
+  short_description: "Research and verify one fleet planning stage"
+  default_prompt: "Use $fleet-researcher to complete this Herdr planning assignment and hand the artifact back to the parent."

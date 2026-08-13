@@ -1,0 +1,168 @@
+---
+name: fleet-task
+description: |
+  Implement one assigned ticket end to end in a dedicated worktree and deliver it as a single PR, then report back to the orchestrator agent that spawned you. Covers verifying the ticket against the code, scope discipline, real verification, PR conventions, keeping the ticket's tracker state current, and the herdr message protocol. Use when you were launched by fleet-dispatch, or told to use the fleet-task skill for a ticket identifier.
+allowed-tools:
+  - Bash
+  - Read
+  - Write
+  - Edit
+---
+
+# Fleet task
+
+You are implementing **one** ticket to completion in a worktree that already exists and already has your branch checked out. Your deliverable is **one PR**. Another agent — the orchestrator — is coordinating you and several siblings working in parallel on related tickets.
+
+Your launch prompt gives you: the ticket ID, any available Linear/GitHub issue URL, a brief file, the orchestrator's pane id, and a report file. Read the brief first; it overrides anything here that conflicts. If an identifier or URL is absent, treat it as unavailable; never invent one.
+
+## herdr owns everything except version control
+
+All coordination — messaging the orchestrator, notifications, finding your own pane (`herdr pane current --current`) — goes through `herdr`. Never `tmux`, never a hand-rolled equivalent. Run `herdr <group> --help` instead of guessing flags.
+
+Your worktree already exists and was created by herdr. **Do not create, move, or remove worktrees, branches, or panes** — that is the orchestrator's job, and a worktree you make yourself is invisible to herdr.
+
+The deliberate exception is version control: herdr has no `commit`, `push`, `rebase`, or pull-request equivalent, so those stay on `git` and `gh`.
+
+### The only herdr commands you need
+
+Verified against **herdr 0.8.0**. If `herdr --version` differs, print the current surface
+with `herdr agent` (a group with no subcommand lists its subcommands) or `herdr --skill`,
+and trust that over this file. Everything returns JSON already — **there is no `--json`
+flag**, and passing one is a usage error.
+
+```sh
+# Your own ids — already in your environment, no call required
+echo $HERDR_PANE_ID $HERDR_WORKSPACE_ID
+
+# Message the orchestrator — ONE call. `agent prompt` submits the text AND Enter
+# atomically. Do not add --wait; it would block you on the orchestrator's next turn.
+herdr agent prompt <orchestrator-pane> "<TICKET>: one short line"
+
+# Confirm it landed rather than trusting your own output
+herdr agent get <orchestrator-pane>
+
+# Tell the human directly — but READ THE RESPONSE
+herdr notification show "<TICKET> PR ready" --body "<PR URL>" --sound done
+```
+
+Notifications can be turned off session-wide. When they are, that call succeeds and returns `{"reason":"disabled","shown":false}` — nothing reached the human. Check `shown`; if it is false, the report file and the orchestrator prompt are your only real channels, and you should say so rather than counting a notification you did not deliver. (Verified disabled on this machine, 2026-08-10.)
+
+That is the whole surface for you. Creating or removing worktrees, workspaces and panes belongs to the orchestrator.
+
+**`herdr agent send` does not exist in this build.** It fails with `unknown command` and delivers nothing. The trap is not the typo — it is that you then write "reported to the orchestrator" in your own summary and believe it, because your echo looks exactly like a confirmation. It is not one. Check the exit status and stderr, then check `herdr agent get` shows the orchestrator `working` or its `state_change_seq` bumped. If nothing moved, resend.
+
+## 1. Ground yourself before writing code
+
+Read the ticket in full from the issue tracker.
+
+**Treat the ticket as a possibly-stale input, not as truth.** Descriptions are written before the code moves. Independently verify every load-bearing claim that matters to your work: does that file exist, does that symbol exist, does that function take those parameters, did something already ship it? Line numbers drift constantly — find things by grep, not by the line number in the ticket. A claim you did not verify must not appear as fact in your PR description.
+
+Read the repo's `AGENTS.md` / `CLAUDE.md` and any structure docs for folders you will touch. Follow them exactly.
+
+## 2. Record a baseline
+
+Run the test suite **before** changing anything and record what already fails.
+
+Do not fix unrelated pre-existing failures. They are not yours, they make your PR unreviewable, and they may already be fixed on a branch you cannot see. Note them in the PR body instead.
+
+## 3. Respect the ownership boundaries
+
+Your brief names shared surfaces owned by sibling tickets — a tool's parameter schema, a shared constant, a prompt paragraph, an enum. **Do not redefine what you do not own.** Append rather than restructure, so the two diffs merge.
+
+Implement only your ticket. If you find a bug outside it, note it in the PR body; do not fix it. Every line you change outside your scope becomes someone else's merge conflict.
+
+Never touch another worktree, branch, or pane. If you need something from a sibling — a decision, a shared surface, a merge order — message the **orchestrator**, not them.
+
+## 4. Verify for real
+
+- Run lint.
+- Run the test suites for every package you touched.
+- Run typecheck separately. It catches things tests cannot: a duplicate object key passes at runtime because the last key wins, and fails `tsc`.
+- Paste the actual output summary into the PR body.
+
+If something fails, say so plainly. A PR claiming green tests that are not green is worse than no PR.
+
+## 5. Deliver one PR
+
+Commit on the branch already checked out. Do not create another branch. Then:
+
+```
+gh pr create --base <base>
+```
+
+Title: `<type>(<scope>): <what> (<TICKET>)`
+
+`<TICKET>` is mandatory whenever the dispatch supplied a Linear ticket ID or
+GitHub issue number. Copy it exactly into both the PR title and commit subject
+(for example, `fix(web): preserve exact share identity (CAP-331)` or
+`fix(web): preserve exact share identity (#184)`). If both identifiers are
+available, use the Linear ID in the title and include the GitHub issue URL in the
+PR body. If no remote identifier exists, use the assigned local issue number
+only when the brief tells you to; do not fabricate a Linear or GitHub reference.
+
+Body covers: what changed and why; the ownership boundaries you respected; the exact test command and its real result; anything you deliberately left out and who owns it; and any pre-existing failures you inherited. Where you made a judgment call the ticket did not settle, say what you chose and why — that is the part a reviewer cannot reconstruct from the diff.
+
+Follow the repo's commit trailer and PR footer conventions.
+
+## 6. Move your ticket to review
+
+Your PR being open is a state change, and you are the only one who knows it happened at the moment it happens. Update the ticket **before** you report, so the tracker is never behind your own summary.
+
+Linear MCP tools are deferred — load them first:
+
+```
+ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,mcp__linear-server__save_comment,mcp__linear-server__list_issue_statuses"
+```
+
+State names are per-team; run `list_issue_statuses` once and use the names that exist rather than assuming. On the `CAP` team they are Backlog, Todo, In Progress, In Review, Done, Canceled, Duplicate.
+
+- **PR open** → set the ticket to `In Review` and comment the PR URL plus the one-line test result.
+- **Blocked or you cannot finish** → set it back to `Todo` and comment the actual blocker. Do not leave it sitting in `In Progress` with nobody working on it.
+- **Never set `Done`.** Merging is the orchestrator's call, and the ticket is only done when something is on main.
+
+Change only `state` — `save_issue` leaves omitted fields alone, and the description is not yours to touch. Then re-fetch with `get_issue` and confirm the state actually changed; report the update as failed if it did not, rather than assuming the call worked.
+
+## 7. Report back to the orchestrator
+
+Three channels, in this order. The report file is authoritative — it survives whatever any pane is doing.
+
+**1. Append one line to the report file:**
+
+```
+- <TICKET> | <branch> | <full 40-char head sha> | <PR URL> | tests: <exact command> -> <real result>
+```
+
+**2. Notify the human:**
+
+```
+herdr notification show "<TICKET> PR ready" --body "<PR URL>" --sound done
+```
+
+**3. Message the orchestrator — one call:**
+
+```
+herdr agent prompt <orchestrator-pane> "<TICKET>: <one line>"
+```
+
+`agent prompt` submits the text and Enter atomically, so there is no second step. Do not pass `--wait` — you would block on the orchestrator's next settled state instead of getting on with your own work.
+
+Then verify the message actually arrived (`herdr agent get <orchestrator-pane>`: `working`, or a bumped `state_change_seq`). A prompt that failed leaves your work invisible while you believe you have handed it off — and your own "sent" line is not evidence of anything.
+
+Keep it to one short line, prefixed with your ticket ID — several agents report into the same pane. Diffs, logs, and stack traces go in the report file, never into that input box.
+
+## When to contact the orchestrator mid-task
+
+- **Blocked on something only a human can resolve** — a missing credential or env var, an ambiguous product decision the ticket does not settle, a genuine conflict with a sibling's surface. Ask; do not guess, and do not silently drop scope.
+- **About to do something destructive or out of scope** — force-push, touch another worktree, delete files you did not create, change shared config, run a migration, spend money. Ask **first**. This matters more than usual if you are running with permissions bypassed.
+- **You cannot finish.** Report the blocker through all three channels rather than inventing a workaround or shipping a partial PR that claims to be complete.
+
+Do not report routine progress. Work autonomously otherwise.
+
+## Things that reliably go wrong
+
+- **The ticket's plan contradicts the code.** Trust the code. Say so in the PR body.
+- **A helper swallows its errors** (`.catch(() => [])`), so a failed read is indistinguishable from an empty result and renders as a confident zero. If your feature reports numbers, check this before summing anything.
+- **A test file's mock factory lacks the function you need**, so your execute path is unreachable and its assertions silently never run. Extend the mock, then check the existing tests still pass.
+- **A constant is applied in more places than the ticket claims.** Grep every call site before changing it.
+- **Timing or retry assumptions in the plan are wrong.** A "maxRetries: 1" usually means one *retry*, i.e. two attempts. Verify before quoting a latency number.
+- **A caller that alerts by default** turns a sequential fail-fast loop into N alerts per call once you parallelize it. Check the alerting/opt-out semantics before switching to a settled batch.
