@@ -1,7 +1,7 @@
 ---
 name: fleet-planner
 description: |
-  Turn a batch of Linear tickets into implementation-ready PRDs by running GPT-5.6 Sol planning agents in parallel through Claude Code Workflow or, on every other host, Herdr — re-verifying them against the codebase, drafting via the to-prd template, adversarially checking every claim, publishing back to Linear, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
+  Turn a batch of Linear tickets into implementation-ready PRDs by running Claude Fable planning agents in parallel through the Claude Code Workflow tool (Herdr only as a fallback on hosts without it) — re-verifying them against the codebase, drafting via the to-prd template, adversarially checking every claim, publishing back to Linear, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
 allowed-tools:
   - Bash
   - Read
@@ -39,16 +39,16 @@ progress monitoring.
 
 ## Tooling
 
-Choose the orchestration runtime from the host, not preference:
+Planning runs on Claude Code, so the default runtime is the native `Workflow` tool:
 
-- **Claude Code with the `Workflow` tool:** run the native workflow in §3.
-- **Any other host:** use Herdr to launch Codex planning agents in §3. If `HERDR_ENV` is not `1`, stop and tell the user the planning fleet must be started from a Herdr-managed pane.
+- **Claude Code with the `Workflow` tool (the normal case):** run the native workflow in §3.
+- **Fallback — only when the `Workflow` tool is genuinely unavailable in the session:** use Herdr to launch Claude Code planning agents in §3. If `HERDR_ENV` is not `1`, stop and tell the user the planning fleet must be started from a Herdr-managed pane.
 
 ### Herdr-only invariant
 
 On every non-Claude host, **use Herdr for all subagents, without exception**. Herdr must create, start, prompt, follow up with, wait for, inspect, replace, and close every audit, draft, verifier, retry, recovery, or one-off helper agent used by this skill. Never use `Workflow`, `Task`, a native `spawn_agent`/subagent API, a background-agent tool, or a directly launched agent process for any part of the planning fleet. If Herdr cannot launch or control a required agent, stop and report that blocker instead of bypassing Herdr.
 
-Every planning agent must use GPT-5.6 Sol (`gpt-5.6-sol`); `gpt-5.6-terra` is reserved for the execution fleet. The two branches must preserve the same `2N + 1` topology and prompts: one shared audit, then one draft and one independent verifier per ticket.
+Every planning agent must use Claude Fable (`--model fable`, or `model: 'fable'` in Workflow); Opus is reserved for the execution fleet. The two branches must preserve the same `2N + 1` topology and prompts: one shared audit, then one draft and one independent verifier per ticket.
 
 Planning agents share the current checkout read-only. There is nothing to check out, so never create branches, worktrees, commits, or PRs from this skill. The Herdr branch uses only the parent's current tab: keep the parent on the left and stack named subagent panes with equal height on the right. Never create another tab, workspace, or worktree.
 
@@ -57,9 +57,10 @@ Read-only `git` and `gh` are how you establish what has actually shipped (`git l
 Invoking this skill is the user's opt-in to multi-agent orchestration. Follow the
 Autonomous run contract above: present the agent count, runtime, unattended mode, and
 Linear mutations in one preflight, obtain the required approval once, then run the
-approved batch without phase-by-phase permission prompts. On the Herdr branch, Codex
-agents run unattended with `--dangerously-bypass-approvals-and-sandbox`; name that mode
-in the preflight, as `fleet-dispatch` does.
+approved batch without phase-by-phase permission prompts. On the Herdr branch, Claude Code
+agents run unattended in YOLO mode (`--dangerously-skip-permissions`); that is the standing
+default for every fleet agent — name it in the preflight, as `fleet-dispatch` does, but
+never ask the user whether to enable it.
 
 ## Keep the tracker in step with the planning run
 
@@ -110,6 +111,27 @@ Shape: one shared ground-truth audit, then a pipeline of draft → verify-and-pu
 
 Roughly `2N + 1` agents. Say so before launching.
 
+### Stamp the tab title with the stage
+
+When the session lives in a Herdr pane (`HERDR_ENV` = 1) — on either branch, since
+`herdr tab rename` is just a shell command — keep your own tab's title
+(`$HERDR_TAB_ID`) stamped with the current stage and the fraction of tickets that
+have cleared it:
+
+```sh
+herdr tab rename "$HERDR_TAB_ID" "[planning] <batch> PRDs"       # audit underway
+herdr tab rename "$HERDR_TAB_ID" "[drafting 2/5] <batch> PRDs"   # 2 of 5 drafts validated
+herdr tab rename "$HERDR_TAB_ID" "[review 3/5] <batch> PRDs"     # verify & publish wave
+herdr tab rename "$HERDR_TAB_ID" "[done 5/5] <batch> PRDs"       # terminal — or [failed <k>/<N>] if the run aborts
+```
+
+On the Workflow branch you cannot rename mid-workflow: set `[planning 0/<N>]` before
+invoking `Workflow`, and stamp the terminal tag from the parsed results as soon as it
+returns. On the Herdr branch, rename at every wave boundary and bump the fraction each
+time you validate a child's handoff. The fraction in the title must match what you
+report to the user — never let them disagree. Outside Herdr, skip this; never guess a
+tab id.
+
 ### Claude Code: use Workflow
 
 ```js
@@ -133,7 +155,7 @@ const audit = await agent(
   `Audit <subsystem> and return shared ground truth for ${TICKETS.length} planning agents.
    Read <the files that every ticket touches>. Report what EXISTS today, with the file you
    read it from. No speculation, no proposals. ${CONTEXT}`,
-  { label: 'audit', phase: 'Ground truth', model: 'gpt-5.6-sol', schema: AUDIT_SCHEMA },
+  { label: 'audit', phase: 'Ground truth', model: 'fable', schema: AUDIT_SCHEMA },
 )
 const auditText = JSON.stringify(audit, null, 2)
 
@@ -156,7 +178,7 @@ const results = await pipeline(
      5. If already shipped, open with a bold status line and describe delivered
         behaviour in the present tense.
      Return the COMPLETE description markdown; a verifier publishes it.`,
-    { label: `draft:${t.id}`, phase: 'Draft PRD', model: 'gpt-5.6-sol', schema: DRAFT_SCHEMA },
+    { label: `draft:${t.id}`, phase: 'Draft PRD', model: 'fable', schema: DRAFT_SCHEMA },
   ),
   (draft, t) => agent(
     `Adversarially review and then publish ${t.id}.
@@ -176,7 +198,7 @@ const results = await pipeline(
         recorded in the draft stage instead. If the ticket turns out ALREADY SHIPPED, leave
         the state untouched and flag it; a human decides whether that is Done.
      7. Re-fetch once more and report the state you actually read back, not the one you set.`,
-    { label: `verify+publish:${t.id}`, phase: 'Verify & publish', model: 'gpt-5.6-sol', schema: PUBLISH_SCHEMA },
+    { label: `verify+publish:${t.id}`, phase: 'Verify & publish', model: 'fable', schema: PUBLISH_SCHEMA },
   ),
 )
 return { perTicket: results.filter(Boolean) }
@@ -225,19 +247,23 @@ For a wave of `K` agents:
 
    This produced right-side heights `19/20/19` in a 58-row live test: equal apart from terminal rounding. Do not repeatedly split the original top pane; split the returned remainder or the rows will not be equal.
 
-3. Name every pane immediately, before starting Codex. Labels must identify the assignment without opening the transcript:
+3. Name every pane immediately, before starting Claude Code. Labels must identify the assignment without opening the transcript, and carry the same bracketed stage tags as the tab title:
 
    ```sh
-   herdr pane rename <pane> "fleet audit"
-   herdr pane rename <pane> "<TICKET> draft"
-   herdr pane rename <pane> "<TICKET> verify"
+   herdr pane rename <pane> "[running] fleet audit"
+   herdr pane rename <pane> "[running] <TICKET> draft"
+   herdr pane rename <pane> "[running] <TICKET> verify"
    ```
+
+   Keep the tags live: flip a pane to `[done] <label>` just before you acknowledge its
+   handoff, and `[blocked] <label>` when it reports `BLOCKED`, so the right-hand stack
+   reads as a status board.
 
 4. Start a uniquely named agent in each named pane:
 
    ```sh
-   herdr agent start <unique-name> --kind codex --pane <pane> -- \
-     --model gpt-5.6-sol --dangerously-bypass-approvals-and-sandbox
+   herdr agent start <unique-name> --kind claude --pane <pane> -- \
+     --model fable --dangerously-skip-permissions
    ```
 
 5. Before prompting, inspect `herdr pane layout --pane <parent-pane>` and `herdr pane get <pane>`. Verify every child has the parent's `tab_id` and `cwd`, sits to the right of the parent, has the intended label, and differs in height from its siblings by at most one row. Abort the wave and close only its new shell panes if any check fails.
@@ -272,9 +298,9 @@ herdr pane close "$HERDR_PANE_ID" your final command. Never close before acknowl
 
 Run the same topology as the Workflow branch:
 
-1. **Audit wave:** launch `fp-audit`, label its pane `fleet audit`, and require `audit.json` matching `AUDIT_SCHEMA`. On `HANDOFF_READY`, parse and inspect the artifact. If complete, send the exact `HANDOFF_ACK` from the launch contract and confirm the child reports `HANDOFF_CLOSING` and its pane disappears before building the draft wave. A terminal status without a valid artifact is not completion.
-2. **Draft wave:** build `N` equal-height panes on the right, label them `<TICKET> draft`, and launch every `fp-draft-<ticket>` in parallel. Give each the Draft PRD prompt, resolved states, shared context, template, and `audit.json`. Require `<ticket>.draft.json` matching `DRAFT_SCHEMA`, including `originalState`, `loadBearingClaims`, and the complete description. Submit every initial prompt before yielding to pushed handoffs. Validate each handoff, acknowledge it, and let that child self-close. Do not begin verification until every valid draft is received and every acknowledged draft pane has closed.
-3. **Verify and publish wave:** rebuild `N` equal-height right-side panes, label them `<TICKET> verify`, and launch fresh `fp-verify-<ticket>` agents. Give each the Verify & publish prompt plus the audit and draft artifact paths. Require `<ticket>.result.json` matching `PUBLISH_SCHEMA`. The verifier, not the draft agent, publishes the description and performs the final state transition. Validate, acknowledge, and let each verifier self-close.
+1. **Audit wave:** launch `fp-audit`, label its pane `[running] fleet audit`, and require `audit.json` matching `AUDIT_SCHEMA`. On `HANDOFF_READY`, parse and inspect the artifact. If complete, send the exact `HANDOFF_ACK` from the launch contract and confirm the child reports `HANDOFF_CLOSING` and its pane disappears before building the draft wave. A terminal status without a valid artifact is not completion.
+2. **Draft wave:** build `N` equal-height panes on the right, label them `[running] <TICKET> draft`, and launch every `fp-draft-<ticket>` in parallel. Give each the Draft PRD prompt, resolved states, shared context, template, and `audit.json`. Require `<ticket>.draft.json` matching `DRAFT_SCHEMA`, including `originalState`, `loadBearingClaims`, and the complete description. Submit every initial prompt before yielding to pushed handoffs. Validate each handoff, acknowledge it, and let that child self-close. Do not begin verification until every valid draft is received and every acknowledged draft pane has closed.
+3. **Verify and publish wave:** rebuild `N` equal-height right-side panes, label them `[running] <TICKET> verify`, and launch fresh `fp-verify-<ticket>` agents. Give each the Verify & publish prompt plus the audit and draft artifact paths. Require `<ticket>.result.json` matching `PUBLISH_SCHEMA`. The verifier, not the draft agent, publishes the description and performs the final state transition. Validate, acknowledge, and let each verifier self-close.
 
 Use `herdr agent prompt <name> "<initial-prompt>"` to submit work atomically. Then rely
 on each child appending the durable report and pushing `HANDOFF_READY` or `BLOCKED` to the

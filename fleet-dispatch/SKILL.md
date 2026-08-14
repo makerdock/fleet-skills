@@ -1,7 +1,7 @@
 ---
 name: fleet-dispatch
 description: |
-  Orchestrate several independent tickets in parallel, one GPT-5.6 Terra Codex agent in YOLO mode per herdr worktree, each producing its own PR. Covers dispatch, ownership boundaries, monitoring, verifying what agents claim, keeping Linear ticket statuses current through the run, merge-order strategy, and cleanup. Use when the user wants multiple tickets/issues implemented at once, asks to "spawn agents for these", or hands over a batch of ready tickets.
+  Orchestrate several independent tickets in parallel, one Claude Code Opus agent in YOLO mode per herdr worktree, each producing its own PR. Covers dispatch, ownership boundaries, monitoring, verifying what agents claim, keeping Linear ticket statuses current through the run, merge-order strategy, and cleanup. Use when the user wants multiple tickets/issues implemented at once, asks to "spawn agents for these", or hands over a batch of ready tickets.
 allowed-tools:
   - Bash
   - Read
@@ -82,14 +82,18 @@ herdr pane current --current                     # same, as JSON
 # Worktrees (each create makes its own workspace + tab + root pane)
 herdr worktree list --workspace <ws>
 herdr worktree create --workspace <src-ws> --branch <branch> --base origin/main \
-  --label "<TICKET> short name" --no-focus
+  --label "[queued] <TICKET> short name" --no-focus
 herdr worktree remove --workspace <ws>           # never --force
 ```
 
 `<TICKET>` is mandatory in the visible Herdr label: use the available Linear
 identifier (for example, `CAP-331`) or GitHub issue number (for example, `#184`)
 before the short name. This lets a human identify the assignment directly from
-the Herdr workspace/terminal list without opening the agent transcript.
+the Herdr workspace/terminal list without opening the agent transcript. For the
+whole run the label also carries a bracketed stage tag as its first token —
+`[queued]`, `[running]`, `[review]`, `[blocked]`, `[done]`, `[failed]` — kept
+current per §5, so the list doubles as a live status board:
+`[review] CAP-331 retry queue`.
 
 Before creating a worktree, resolve the assignment identity. Pass the identifier
 and its direct Linear or GitHub issue URL to the agent whenever either exists.
@@ -98,28 +102,35 @@ local-only issue has no remote identifier: label it with its local issue number
 (for example, `01`) and explicitly say `Remote ticket: unavailable` in the
 prompt. Never invent an ID or URL.
 
-`worktree create` returns `result.{workspace,tab,root_pane,worktree}`. Parse the two
-values you need — `root_pane.pane_id` and `worktree.path` (plus `workspace.workspace_id`
-for cleanup later):
+`worktree create` returns `result.{workspace,tab,root_pane,worktree}`. Parse the
+values you need — `root_pane.pane_id` and `worktree.path`, plus `workspace.workspace_id`
+(cleanup) and `tab.tab_id` (stage renames):
 
 ```sh
 herdr worktree create ... | python3 -c \
  "import sys,json; r=json.load(sys.stdin)['result']; \
-  print(r['root_pane']['pane_id'], r['worktree']['path'], r['workspace']['workspace_id'])"
+  print(r['root_pane']['pane_id'], r['worktree']['path'], \
+        r['workspace']['workspace_id'], r['tab']['tab_id'])"
 ```
 
 ```sh
-# Launch GPT-5.6 Terra Codex in YOLO mode in a worktree's root pane (pane run = types the command AND presses Enter)
-herdr pane run <pane> "codex --model gpt-5.6-terra --dangerously-bypass-approvals-and-sandbox \"<prompt>\""
+# Stage titles — keep the visible labels current as state changes (§5)
+herdr workspace rename <ws> "[running] <TICKET> short name"
+herdr tab rename <tab> "[running] <TICKET> short name"
+```
+
+```sh
+# Launch Claude Code (Opus) in YOLO mode in a worktree's root pane (pane run = types the command AND presses Enter)
+herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"<prompt>\""
 
 # Alternative: let herdr own the lifecycle. `agent start` does NOT create layout — it
 # adopts an EXISTING pane sitting at an interactive shell prompt, and returns only once
 # it has detected the agent and considers it ready. Native args go after `--`.
 herdr pane split --current --direction right --cwd <path> --no-focus   # -> result.pane.pane_id
-herdr agent start <name> --kind codex --pane <pane> -- --model gpt-5.6-terra --dangerously-bypass-approvals-and-sandbox
+herdr agent start <name> --kind claude --pane <pane> -- --model opus --dangerously-skip-permissions
 
 # Observe. Agent commands target a unique live agent NAME or the PANE ID hosting it —
-# never a terminal id or a bare kind like "codex".
+# never a terminal id or a bare kind like "claude".
 herdr agent list                                  # cwd + agent_status per pane
 herdr agent get <target>
 herdr agent read <target> --source recent-unwrapped --lines 120
@@ -250,7 +261,7 @@ Accept that additive edits to the *same line* still conflict. That is fine and e
 
 ```
 herdr worktree create --workspace <src-ws> --branch <branch> --base origin/main \
-  --label "<TICKET> short name" --no-focus
+  --label "[queued] <TICKET> short name" --no-focus
 ```
 
 Parse `result.root_pane.pane_id`, `result.worktree.path` and `result.workspace.workspace_id` from the response (JSON by default — there is no `--json` flag). Each worktree gets its own herdr workspace with a root pane already `cd`'d into it. Keep the three values per ticket; you need the workspace id again at cleanup.
@@ -272,7 +283,7 @@ Each per-ticket brief adds: the resolved Linear/GitHub issue identifier and dire
 ## 4. Launch
 
 ```
-herdr pane run <pane> "codex --model gpt-5.6-terra --dangerously-bypass-approvals-and-sandbox \"Assignment: <TICKET> — <short name>. Ticket: <Linear/GitHub URL, or 'unavailable'>. Use the fleet-task skill for <TICKET>. Brief: <abs path>. Orchestrator pane: <your pane>. Report file: <abs path>. Work autonomously; do not ask me questions.\""
+herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"Assignment: <TICKET> — <short name>. Ticket: <Linear/GitHub URL, or 'unavailable'>. Use the fleet-task skill for <TICKET>. Brief: <abs path>. Orchestrator pane: <your pane>. Report file: <abs path>. Work autonomously; do not ask me questions.\""
 ```
 
 The first sentence of every prompt must repeat the Linear ticket or GitHub issue
@@ -280,11 +291,11 @@ number shown in the Herdr label, and the next sentence must include its direct
 ticket URL when available. Do this even if the brief filename contains the
 number: the visible terminal transcript must stand on its own.
 
-Execution Codex agents always start as `gpt-5.6-terra` in YOLO mode (`--dangerously-bypass-approvals-and-sandbox`), which lets them run unattended. Include this mode and all enumerated repository/external writes in the one Autonomous run contract preflight; after approval, do not re-request permission at each phase. Planning uses `gpt-5.6-sol`; do not silently use a planner model for execution work.
+Execution agents always start as Claude Code on Opus (`--model opus`) in YOLO mode (`--dangerously-skip-permissions`), which lets them run unattended. YOLO is the standing default for every fleet agent — never ask the user whether to enable it; state it in the preflight enumeration along with all repository/external writes and move on. After approval, do not re-request permission at each phase. Planning uses Fable (`--model fable`); do not silently use a planner model for execution work.
 
 Your own pane id is `herdr pane current --current`. Pass it; the agent cannot guess it.
 
-Confirm every agent actually started with `herdr agent list` (it reports cwd and status per pane) rather than assuming the launch worked. Match each agent's `cwd` to the worktree path you created — a Codex agent that started in the wrong directory looks identical in a status column.
+Confirm every agent actually started with `herdr agent list` (it reports cwd and status per pane) rather than assuming the launch worked. Match each agent's `cwd` to the worktree path you created — a Claude Code agent that started in the wrong directory looks identical in a status column.
 
 **Then move the tickets.** For every agent you just confirmed running, in the same step:
 
@@ -293,6 +304,8 @@ save_issue(id: "<TICKET>", state: "In Progress", assignee: "<the human>")
 ```
 
 Record what each ticket's state was beforehand. Any ticket whose agent did not come up stays where it was — and you tell the user which ones those are.
+
+In the same step, restamp every confirmed ticket's workspace and tab from `[queued]` to `[running] <TICKET> short name`, and set your own tab to `[dispatch 0/<total>] <batch name>` — the title lifecycle in §5 starts here.
 
 ## 5. Manage while they run
 
@@ -319,7 +332,7 @@ Three things to know before you rely on it, all verified:
 
 - **One target per call.** Never fan out confirmation waits across the fleet.
 - **It matches current status, not only a change.** An agent that finished before you called wait returns immediately, so there is no race between launching and waiting.
-- **Confirm the terminal status rather than assuming it.** A finished Codex agent can land on `done` or `idle` depending on whether you focused its tab, so after the wait returns, check `herdr agent list` for the real state instead of inferring success from exit 0. A timeout is a stuck or long-running agent — not a failure to report as done. And `unknown` is not completion.
+- **Confirm the terminal status rather than assuming it.** A finished Claude Code agent can land on `done` or `idle` depending on whether you focused its tab, so after the wait returns, check `herdr agent list` for the real state instead of inferring success from exit 0. A timeout is a stuck or long-running agent — not a failure to report as done. And `unknown` is not completion.
 
 ### Show fleet-wide progress on every agent update
 
@@ -354,6 +367,41 @@ itself. Show every assignment even when its state did not change, and describe i
 latest meaningful phase (`implementing`, `running tests`, `verification pending`,
 `blocked: <reason>`, and so on). Re-render this snapshot after each newly received
 subagent update; do not wait for the user to ask for status.
+
+### Stamp every visible title with its stage
+
+Herdr labels are the only fleet state a human can read without opening a pane, so keep
+them stamped for the entire run. Update titles at the same moments the progress snapshot
+re-renders — rename first, then re-render — so the tab bar and the snapshot never
+disagree.
+
+Each ticket's workspace **and** tab get the same string (both ids come from the
+`worktree create` result), with the stage tag as the first token:
+
+| Moment | Label |
+|---|---|
+| Worktree created, agent not yet confirmed | `[queued] <TICKET> short name` |
+| Agent confirmed running via `herdr agent list` | `[running] <TICKET> short name` |
+| PR open (read from `gh`), verification pending | `[review] <TICKET> short name` |
+| Agent reports a blocker | `[blocked] <TICKET> short name` |
+| PR merged and verified | `[done] <TICKET> short name` |
+| Agent failed / nothing landed | `[failed] <TICKET> short name` |
+
+Your own tab carries the fleet-wide fraction, using the same **settled** definition as
+the progress bar: `[dispatch <settled>/<total>] <batch name>` while running, then
+`[done <landed>/<total>] <batch name>` (or `[failed <landed>/<total>] …` if the run
+aborts) as the terminal title:
+
+```sh
+herdr workspace rename <ws> "[review] CAP-331 retry queue"
+herdr tab rename <tab> "[review] CAP-331 retry queue"
+herdr tab rename "$HERDR_TAB_ID" "[dispatch 3/5] payments batch"
+```
+
+Rename on transitions you have **verified**, not on claims — a label moves to `[review]`
+when you read the PR from `gh` and to `[done]` only on a merge commit, exactly like the
+tracker. Worktrees you keep at cleanup keep their `[blocked]`/`[failed]` labels so the
+leftover explains itself.
 
 Give agents a durable report file (append-only) as the authoritative channel, and treat pane messages as notification only.
 

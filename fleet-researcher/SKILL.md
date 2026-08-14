@@ -1,6 +1,6 @@
 ---
 name: fleet-researcher
-description: Complete one code-grounded audit, PRD draft, or adversarial verification assignment as a GPT-5.6 Sol Codex subagent launched through Herdr by fleet-planner. Use when the launch prompt says to use fleet-researcher, supplies a parent pane ID and artifact path, and requires an acknowledged handoff before the subagent closes its own pane.
+description: Complete one code-grounded audit, PRD draft, or adversarial verification assignment as a Claude Fable subagent launched through Herdr by fleet-planner. Use when the launch prompt says to use fleet-researcher, supplies a parent pane ID and artifact path, and requires an acknowledged handoff before the subagent closes its own pane.
 ---
 
 # Fleet researcher
