@@ -108,16 +108,18 @@ Follow the repo's commit trailer and PR footer conventions.
 
 Your PR being open is a state change, and you are the only one who knows it happened at the moment it happens. Update the ticket **before** you report, so the tracker is never behind your own summary.
 
-Linear MCP tools are deferred — load them first:
+Use the tracker your launch brief names. On Linear, the MCP tools are deferred — load them first:
 
 ```
 ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,mcp__linear-server__save_comment,mcp__linear-server__list_issue_statuses"
 ```
 
-State names are per-team; run `list_issue_statuses` once and use the names that exist rather than assuming. On the `CAP` team they are Backlog, Todo, In Progress, In Review, Done, Canceled, Duplicate.
+On GitHub issues there are no states — use labels (`gh issue edit <n> --add-label in-review --remove-label in-progress`, etc.) and `gh issue comment` for the audit trail, after confirming the label names with `gh label list`.
 
-- **PR open** → set the ticket to `In Review` and comment the PR URL plus the one-line test result.
-- **Blocked or you cannot finish** → set it back to `Todo` and comment the actual blocker. Do not leave it sitting in `In Progress` with nobody working on it.
+State names are per-team; run `list_issue_statuses` once (Linear) or `gh label list` (GitHub) and use the names that exist rather than assuming. On the `CAP` team they are Backlog, Todo, In Progress, In Review, Done, Canceled, Duplicate.
+
+- **PR open** → set the ticket to `In Review` (or the `in-review` label) and comment the PR URL plus the one-line test result.
+- **Blocked or you cannot finish** → set it back to `Todo` (or restore the original labels) and comment the actual blocker. Do not leave it sitting in `In Progress` with nobody working on it.
 - **Never set `Done`.** Merging is the orchestrator's call, and the ticket is only done when something is on main.
 
 Change only `state` — `save_issue` leaves omitted fields alone, and the description is not yours to touch. Then re-fetch with `get_issue` and confirm the state actually changed; report the update as failed if it did not, rather than assuming the call worked.

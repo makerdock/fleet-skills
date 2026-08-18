@@ -120,14 +120,18 @@ herdr tab rename <tab> "[running] <TICKET> short name"
 ```
 
 ```sh
-# Launch Claude Code (Opus) in YOLO mode in a worktree's root pane (pane run = types the command AND presses Enter)
+# Launch the fleet harness in a worktree's root pane (pane run = types the command AND presses Enter).
+# Mirror the orchestrating session's harness and model; on Claude Code that is Opus in YOLO mode:
 herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"<prompt>\""
+# OpenCode orchestrator: opencode -m <provider/model> --auto   (verified TUI flags)
 
 # Alternative: let herdr own the lifecycle. `agent start` does NOT create layout — it
 # adopts an EXISTING pane sitting at an interactive shell prompt, and returns only once
 # it has detected the agent and considers it ready. Native args go after `--`.
 herdr pane split --current --direction right --cwd <path> --no-focus   # -> result.pane.pane_id
 herdr agent start <name> --kind claude --pane <pane> -- --model opus --dangerously-skip-permissions
+# or: herdr agent start <name> --kind opencode --pane <pane> -- -m <provider/model> --auto
+# (full per-harness recipe table: fleet-planner §Tooling — resolve it from the environment, never ask)
 
 # Observe. Agent commands target a unique live agent NAME or the PANE ID hosting it —
 # never a terminal id or a bare kind like "claude".
@@ -136,10 +140,16 @@ herdr agent get <target>
 herdr agent read <target> --source recent-unwrapped --lines 120
 herdr pane read <pane> --source visible --lines 20
 
-# One-shot transition confirmation only — never progress monitoring.
-# States: idle | working | blocked | done | unknown.
-herdr agent wait <target> --until working --timeout 120000     # confirm launch/prompt
-herdr pane wait-output <pane> --match "<expected-line>" --timeout 120000
+# One-shot confirmation only — never progress monitoring. Two different tools:
+# Waiting on OUTPUT (a printed line, a test result, a prompt echo — and the ONLY
+# option for ordinary non-agent processes). Default to this:
+herdr pane wait-output <pane> --match "<literal-substring>" --timeout 120000
+herdr pane wait-output <pane> --regex "passed|failed" --timeout 120000
+# Waiting on an agent STATUS transition (idle | working | blocked | done) — only
+# when the thing you need is a status, not text:
+herdr agent wait <target> --until blocked --timeout 120000
+herdr agent read <target> --source recent-unwrapped --lines 80
+herdr agent send-keys <target> esc
 
 # Both match the current snapshot before waiting. Always pass a short timeout. Never
 # fan out waits across the fleet; each subagent reports back through the push path.
@@ -188,7 +198,9 @@ Todo while four agents are actively writing code against them, someone else pick
 or the user cannot tell what is in flight. **Moving the ticket is part of dispatching it,
 not a courtesy at the end.**
 
-Linear MCP tools are deferred — load them once, up front:
+Resolve the tracker before the run (fleet-planner §Tooling, step 3): Linear MCP tools available → the Linear path below; `gh repo view` succeeds and no Linear tools → the GitHub path — labels as the state machine (`in-progress`, `in-review`, `ready-for-agent`; `gh label list` to confirm what exists), `gh issue edit --add-label/--remove-label` for transitions, `gh issue comment` for the audit trail.
+
+**Linear path.** Linear MCP tools are deferred — load them once, up front:
 
 ```
 ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,mcp__linear-server__save_comment,mcp__linear-server__list_issue_statuses"
@@ -222,7 +234,7 @@ Rules that keep this honest:
 - **Verify the write.** Re-fetch with `get_issue` and check the state came back as you set
   it. A tracker call can return an error and still have applied, or vice versa.
 
-If the batch is not on Linear, do the equivalent on whatever tracker it is on, and say so.
+If the batch is not on Linear, do the equivalent on whatever tracker it is on (the GitHub path above for GitHub issues), and say so.
 
 ## 0. Before dispatching anything
 
@@ -311,9 +323,10 @@ In the same step, restamp every confirmed ticket's workspace and tab from `[queu
 
 **Never poll agents for progress.** The subagents report back through the push path below.
 Do not loop over `herdr agent list`, `herdr pane read`, report files, worktrees, or PR lists
-to discover whether work advanced. `herdr agent wait` and `herdr pane wait-output` are
-only for one-shot confirmation of an immediate transition you initiated, never for
-ongoing progress monitoring.
+to discover whether work advanced. `herdr pane wait-output` (expected text) and
+`herdr agent wait --until <status>` (status transitions) are only for one-shot
+confirmation of an immediate transition you initiated, never for ongoing progress
+monitoring.
 
 ### Waiting vs. being told
 

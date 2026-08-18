@@ -1,7 +1,7 @@
 ---
 name: fleet-planner
 description: |
-  Turn a batch of Linear tickets into implementation-ready PRDs by running Claude Fable planning agents in parallel through the Claude Code Workflow tool (Herdr only as a fallback on hosts without it) — re-verifying them against the codebase, drafting via the to-prd template, adversarially checking every claim, publishing back to Linear, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
+  Turn a batch of tracker tickets (Linear or GitHub issues) into implementation-ready PRDs by running planning agents in parallel — the Claude Code Workflow tool on Claude Code, Herdr panes hosting the orchestrator's own harness everywhere else — re-verifying them against the codebase, drafting via the to-prd template, adversarially checking every claim, publishing back to the tracker, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
 allowed-tools:
   - Bash
   - Read
@@ -39,34 +39,53 @@ progress monitoring.
 
 ## Tooling
 
-Planning runs on Claude Code, so the default runtime is the native `Workflow` tool:
+Resolve three things the moment this skill is invoked, from the environment — never by asking the user, and never by probing mid-run:
 
-- **Claude Code with the `Workflow` tool (the normal case):** run the native workflow in §3.
-- **Fallback — only when the `Workflow` tool is genuinely unavailable in the session:** use Herdr to launch Claude Code planning agents in §3. If `HERDR_ENV` is not `1`, stop and tell the user the planning fleet must be started from a Herdr-managed pane.
+1. **Transport.** Claude Code with the `Workflow` tool → the Workflow branch in §3. Any other host → the Herdr branch in §3; if `HERDR_ENV` is not `1`, stop and tell the user the planning fleet must be started from a Herdr-managed pane.
+2. **Agent recipe.** The fleet mirrors the orchestrating session: same harness, same model. Use this table instead of discovering flags by trial and error:
+
+   | Orchestrator | Herdr launch | Model flag | Unattended flag |
+   |---|---|---|---|
+   | Claude Code | `--kind claude` | `--model fable` (`model: 'fable'` in Workflow) | `--dangerously-skip-permissions` |
+   | OpenCode | `--kind opencode` | `-m <provider/model>` (the session's own model, e.g. `kimi-for-coding/k3`) | ensure permissions cannot block: `--auto` where the installed version accepts it, or `permission: {"*":"allow"}` in `opencode.json` before launch |
+   | anything else | `--kind <kind>` from `herdr agent`'s kind list | that CLI's model flag | that CLI's auto-approve flag |
+
+   On Claude Code, Fable is the planning model and Opus is reserved for the execution fleet; elsewhere the fleet uses whatever model the orchestrator is running. One `<cli> --help` is allowed to confirm a flag for a kind not in the table; re-probing a kind the table already covers is wasted time.
+
+3. **Tracker.** Linear MCP tools available → the Linear path below. Otherwise `gh repo view` succeeding → the GitHub path below. The tracker decides how tickets are fetched, how state is displayed, and where PRDs publish — resolve it before scoping, so no agent has to discover it mid-run.
 
 ### Herdr-only invariant
 
 On every non-Claude host, **use Herdr for all subagents, without exception**. Herdr must create, start, prompt, follow up with, wait for, inspect, replace, and close every audit, draft, verifier, retry, recovery, or one-off helper agent used by this skill. Never use `Workflow`, `Task`, a native `spawn_agent`/subagent API, a background-agent tool, or a directly launched agent process for any part of the planning fleet. If Herdr cannot launch or control a required agent, stop and report that blocker instead of bypassing Herdr.
 
-Every planning agent must use Claude Fable (`--model fable`, or `model: 'fable'` in Workflow); Opus is reserved for the execution fleet. The two branches must preserve the same `2N + 1` topology and prompts: one shared audit, then one draft and one independent verifier per ticket.
+Both branches preserve the same `2N + 1` topology and prompts: one shared audit, then one draft and one independent verifier per ticket.
 
 Planning agents share the current checkout read-only. There is nothing to check out, so never create branches, worktrees, commits, or PRs from this skill. The Herdr branch uses only the parent's current tab: keep the parent on the left and stack named subagent panes with equal height on the right. Never create another tab, workspace, or worktree.
 
 Read-only `git` and `gh` are how you establish what has actually shipped (`git log`, `gh pr list --state merged`) — Herdr has no view of version control. Planning writes to the issue tracker only.
 
 Invoking this skill is the user's opt-in to multi-agent orchestration. Follow the
-Autonomous run contract above: present the agent count, runtime, unattended mode, and
-Linear mutations in one preflight, obtain the required approval once, then run the
-approved batch without phase-by-phase permission prompts. On the Herdr branch, Claude Code
-agents run unattended in YOLO mode (`--dangerously-skip-permissions`); that is the standing
-default for every fleet agent — name it in the preflight, as `fleet-dispatch` does, but
-never ask the user whether to enable it.
+Autonomous run contract above: present the tickets, agent count, runtime, unattended mode,
+and tracker mutations in one preflight, obtain the required approval once, then run the
+approved batch without phase-by-phase permission prompts. Fleet agents always run
+unattended with the recipe table's auto-approve flag; that is the standing default for
+every fleet agent — name it in the preflight, as `fleet-dispatch` does, but never ask the
+user whether to enable it.
+
+A preflight fits in one message:
+
+```text
+Batch: <tickets, or "creating 1 issue from your description">
+Agents: 2N+1 = <k> (<harness>/<model>, unattended, Herdr panes in this tab | Workflow)
+Tracker writes: create issue(s) if needed; in-progress at draft start; body=PRD at publish; planned state/label at done; revert on failure
+No branches, commits, or worktrees — planning is read-only on the checkout.
+```
 
 ## Keep the tracker in step with the planning run
 
 Planning is work, and while it is happening the ticket should say so. Otherwise a batch is planned, then dispatched, and the tracker only learns about any of it at the end.
 
-Load the Linear tools once, up front — they are deferred:
+**Linear path.** Load the Linear tools once, up front — they are deferred:
 
 ```
 ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,mcp__linear-server__save_comment,mcp__linear-server__list_issue_statuses"
@@ -74,10 +93,12 @@ ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,
 
 **State names are per-team.** Call `list_issue_statuses` for the team once before the agents launch, and pass the resolved names into every agent — a subagent that guesses "In Review" on a team that calls it something else silently no-ops or errors mid-run. The `CAP` team has: Backlog, Todo, In Progress, In Review, Done, Canceled, Duplicate.
 
+**GitHub path.** No Linear MCP tools and `gh repo view` succeeds → the tracker is GitHub issues, which has no workflow states: labels are the state machine, comments the audit trail. Read the repo's labels once (`gh label list`) and map by name — the fleet convention is `in-progress` (agent actively working) and `ready-for-agent` (planned, ready for pickup). Fetch with `gh issue view <n> --json body,labels,title`, publish with `gh issue edit <n> --body-file <prd.md>`, transition with `gh issue edit <n> --add-label/--remove-label`, note failures with `gh issue comment <n>`. Touch only the body and these two labels — never assignee, milestone, or other labels.
+
 | Moment | State |
 |---|---|
-| Its draft agent starts | `In Progress` |
-| PRD published and verified | `Todo` — planned, ready for `fleet-dispatch` |
+| Its draft agent starts | `In Progress` (Linear) / add `in-progress` label (GitHub) |
+| PRD published and verified | `Todo` (Linear) / swap `in-progress` → `ready-for-agent` (GitHub) — planned, ready for `fleet-dispatch` |
 | Publish failed | leave the state alone, comment what failed |
 | Ticket turns out already shipped | leave the state alone, flag it to the user |
 
@@ -89,7 +110,7 @@ Never move a ticket to `Done` from this skill. Planning does not complete anythi
 
 ## 1. Scope the batch
 
-Resolve the ticket list first — either the IDs the user named, or the subtasks of a parent (`list_issues` with `parentId`). Read each one. Then establish the three things the planning pipeline depends on:
+Resolve the ticket list first — either the IDs the user named, or the subtasks of a parent (`list_issues` with `parentId` on Linear; GitHub has no subtasks, so plan exactly what the user named). **If the user described work but named no tickets, do not stop to ask which tickets to plan** — create the ticket(s) from their description on the resolved tracker (`gh issue create` / Linear `save_issue`) and list the creation in the preflight. Ask only when the target repo or tracker itself is ambiguous. Read each ticket. Then establish the three things the planning pipeline depends on:
 
 **How stale are they?** Check what has merged since each description was written (`git log`, `gh pr list --state merged`). If work has landed, the plans must describe what *remains*, not re-plan shipped code. Tell the user what you found before spending tokens on it.
 
@@ -101,7 +122,7 @@ All three findings go into the planning run as shared context.
 
 ## 2. Decide what happens to existing detail
 
-If the descriptions already contain code-verified plans, the `to-prd` template's "no file paths" rule will destroy real value. The resolution: PRD body follows the template (prose, deep modules, user stories), then an appended `## Implementation Notes (code-verified <date>)` section carries the file-and-symbol detail forward, **corrected** — shipped steps struck, invalidated steps marked superseded.
+If the descriptions already contain code-verified plans, the PRD template's (Appendix A) "no file paths" rule will destroy real value. The resolution: PRD body follows the template (prose, deep modules, user stories), then an appended `## Implementation Notes (code-verified <date>)` section carries the file-and-symbol detail forward, **corrected** — shipped steps struck, invalidated steps marked superseded.
 
 This is a judgment call. State it to the user rather than silently choosing.
 
@@ -133,6 +154,8 @@ report to the user — never let them disagree. Outside Herdr, skip this; never 
 tab id.
 
 ### Claude Code: use Workflow
+
+The prompts below are written for the Linear path. On the GitHub path, swap the tracker steps for the equivalents from the tracker section: step 0 becomes `gh issue view` + record labels + `--add-label in-progress`; step 4 becomes `gh issue edit --body-file`; step 6 becomes the `in-progress` → `ready-for-agent` label swap. `TEMPLATE` is the PRD template in Appendix A; `AUDIT_SCHEMA`/`DRAFT_SCHEMA`/`PUBLISH_SCHEMA` are in Appendix B — pass them verbatim, do not re-derive them.
 
 ```js
 export const meta = {
@@ -218,9 +241,9 @@ herdr agent
 herdr pane current --current
 ```
 
-Never run bare `herdr`; it opens the TUI. Herdr responses are already JSON, so do not add a `--json` flag. Parse every pane ID and status from the response instead of predicting them.
+Never run bare `herdr`; it opens the TUI. Herdr responses are already JSON, so do not add a `--json` flag. Parse every pane ID and status from the response instead of predicting them. Responses wrap their payload in `result` — e.g. `herdr pane current --current` returns `{"result": {"pane": {"pane_id": ...}}}` — so extract with `jq '.result.pane.pane_id'` or equivalent; never hand-parse or split strings.
 
-Create one temporary run directory outside the checkout for prompts and structured results. Read the parent from `herdr pane current --current` and record its `pane_id`, `tab_id`, `cwd`, and starting layout. Pass that explicit parent pane ID in **every initial subagent prompt**; a child must never guess how to contact its parent.
+Create one run directory for prompts and structured results — the host session's scratch convention when one is configured (e.g. `./.omo/session-work/<run>/`), otherwise a temporary directory outside the checkout. Read the parent from `herdr pane current --current` and record its `pane_id`, `tab_id`, `cwd`, and starting layout. Pass that explicit parent pane ID in **every initial subagent prompt**; a child must never guess how to contact its parent.
 
 #### Build the current-tab layout
 
@@ -259,12 +282,18 @@ For a wave of `K` agents:
    handoff, and `[blocked] <label>` when it reports `BLOCKED`, so the right-hand stack
    reads as a status board.
 
-4. Start a uniquely named agent in each named pane:
+4. Start a uniquely named agent in each named pane, using the resolved recipe from the Tooling table:
 
    ```sh
+   # Claude Code orchestrator:
    herdr agent start <unique-name> --kind claude --pane <pane> -- \
      --model fable --dangerously-skip-permissions
+   # OpenCode orchestrator (verified: the TUI accepts both flags):
+   herdr agent start <unique-name> --kind opencode --pane <pane> -- \
+     -m <provider/model> --auto
    ```
+
+   Confirm the TUI actually booted (`herdr agent get <name>` shows the agent, not an errored shell) before prompting; an unrecognized flag kills the process silently.
 
 5. Before prompting, inspect `herdr pane layout --pane <parent-pane>` and `herdr pane get <pane>`. Verify every child has the parent's `tab_id` and `cwd`, sits to the right of the parent, has the intended label, and differs in height from its siblings by at most one row. Abort the wave and close only its new shell panes if any check fails.
 
@@ -272,7 +301,7 @@ Agent names must be lowercase, unique, at most 32 characters, and match `[a-z][a
 
 #### Send the complete launch contract first
 
-Every initial prompt must name `fleet-researcher` and include the full lifecycle contract below. Do not send a short task first and add the parent or shutdown rules later.
+Every initial prompt must name `fleet-researcher` and include the full lifecycle contract below. Do not send a short task first and add the parent or shutdown rules later. On a non-Claude child harness that may not have `fleet-researcher` installed, the reference is decorative — the prompt must be self-contained, so always paste the full contract regardless of whether you expect the skill to resolve.
 
 ```text
 Use $fleet-researcher for this assignment.
@@ -304,9 +333,11 @@ Run the same topology as the Workflow branch:
 
 Use `herdr agent prompt <name> "<initial-prompt>"` to submit work atomically. Then rely
 on each child appending the durable report and pushing `HANDOFF_READY` or `BLOCKED` to the
-explicit parent pane. Do not poll for progress. Reserve `herdr agent wait <name>
---timeout <ms>` for one-shot confirmation of an immediate transition you initiated, not
-for watching a child work.
+explicit parent pane. Do not poll for progress. For one-shot confirmation of an immediate
+transition you initiated (prompt delivery, pane closure), prefer
+`herdr pane wait-output <pane> --regex "<expected text>" --timeout <ms>`; use
+`herdr agent wait <name> --until <status> --timeout <ms>` only when the thing you need is
+a status transition, not output text. Neither is for watching a child work.
 
 After parsing a complete handoff artifact, acknowledge it with the exact child name and path from the run manifest:
 
@@ -344,3 +375,134 @@ The natural next step is `fleet-dispatch` on the same batch: the ownership table
 Tickets you published are now in the planned-and-ready state, which is exactly what `fleet-dispatch` expects to pick up; it moves them to `In Progress` when it confirms an agent running in a worktree.
 
 The one status decision that stays with the user: a ticket that turns out already shipped. Say so and let them close it — do not mark it `Done` yourself.
+
+## Appendix A: PRD template
+
+Pass this verbatim as `TEMPLATE` (it is the `to-prd` template, inlined so no cross-skill read is needed):
+
+```markdown
+## Problem Statement
+
+The problem that the user is facing, from the user's perspective.
+
+## Solution
+
+The solution to the problem, from the user's perspective.
+
+## User Stories
+
+A LONG, numbered list of user stories. Each user story should be in the format of:
+
+1. As an <actor>, I want a <feature>, so that <benefit>
+
+This list of user stories should be extremely extensive and cover all aspects of the feature.
+
+## Implementation Decisions
+
+A list of implementation decisions that were made. This can include:
+
+- The modules that will be built/modified
+- The interfaces of those modules that will be modified
+- Technical clarifications from the developer
+- Architectural decisions
+- Schema changes
+- API contracts
+- Specific interactions
+
+Do NOT include specific file paths or code snippets. They may end up being outdated very quickly.
+
+## Testing Decisions
+
+A list of testing decisions that were made. Include:
+
+- A description of what makes a good test (only test external behavior, not implementation details)
+- Which modules will be tested
+- Prior art for the tests (i.e. similar types of tests in the codebase)
+
+## Out of Scope
+
+A description of the things that are out of scope for this PRD.
+
+## Further Notes
+
+Any further notes about the feature.
+```
+
+## Appendix B: stage schemas
+
+Pass these verbatim. `originalState`/`finalState` carry whatever the resolved tracker uses — a Linear state name or the GitHub label list.
+
+`AUDIT_SCHEMA`:
+
+```json
+{
+  "type": "object",
+  "required": ["summary", "groundTruth", "expressibility", "risks"],
+  "properties": {
+    "summary": { "type": "string" },
+    "groundTruth": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim", "file", "evidence"],
+        "properties": {
+          "claim": { "type": "string" },
+          "file": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "expressibility": {
+      "type": "object",
+      "required": ["supported", "notes"],
+      "properties": {
+        "supported": { "type": "boolean" },
+        "notes": { "type": "string" }
+      }
+    },
+    "risks": { "type": "array", "items": { "type": "string" } }
+  }
+}
+```
+
+`DRAFT_SCHEMA`:
+
+```json
+{
+  "type": "object",
+  "required": ["ticketId", "originalState", "loadBearingClaims", "descriptionMarkdown"],
+  "properties": {
+    "ticketId": { "type": "string" },
+    "originalState": { "type": "string" },
+    "loadBearingClaims": { "type": "array", "items": { "type": "string" } },
+    "descriptionMarkdown": { "type": "string" }
+  }
+}
+```
+
+`PUBLISH_SCHEMA`:
+
+```json
+{
+  "type": "object",
+  "required": ["ticketId", "refutedClaims", "published", "finalState", "notes"],
+  "properties": {
+    "ticketId": { "type": "string" },
+    "refutedClaims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim", "verdict", "evidence"],
+        "properties": {
+          "claim": { "type": "string" },
+          "verdict": { "type": "string", "enum": ["confirmed", "refuted", "unverifiable"] },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "published": { "type": "boolean" },
+    "finalState": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}
+```
