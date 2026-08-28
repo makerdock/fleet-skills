@@ -15,6 +15,71 @@ You review a finished fleet. You do not implement fixes and you do not merge —
 
 This exists because reviewing N sibling PRs one at a time misses the entire class of defect that only appears *between* them. Use `/code-review` for one branch; use this when a fleet produced several at once.
 
+## `main` is never yours to modify
+
+One rule outranks everything else in this skill. It has no exceptions — not on any
+harness, not in any repo, not for any urgency, not "just this once to check something":
+
+**Never modify the `main` branch, and never do work in the checkout that is sitting on it.**
+
+Concretely, none of these, ever:
+
+- `git checkout main` / `git switch main` to do work, or to try something quickly
+- any commit whose branch is `main`, `--amend` included
+- `git push origin main`, or any push that fast-forwards or force-updates it
+- `git pull`, `git merge`, or `git rebase` run in the primary checkout to move local `main`
+- editing, generating, or deleting a file in the primary checkout's working tree
+- `git stash`, `git reset`, `git clean`, or an install that rewrites a lockfile there
+
+`main` advances exactly one way: **a pull request merges on the remote**, and your local
+copy learns about it with `git fetch`. `git fetch` writes only to `refs/remotes/origin/*`
+— it never moves the local `main` ref and never touches a working tree, which is why it is
+the only main-related command any fleet skill runs. **Never `git pull`.**
+
+Everything else follows from where a role writes:
+
+| Role | Where it works | What it may write |
+|---|---|---|
+| Orchestrator (`fleet-planner`, `fleet-dispatch`, `fleet-review`) | the primary checkout | nothing in it — reads only; artifacts go to the scratch dir |
+| Planning subagent (`fleet-researcher`) | the shared checkout | nothing in it — its assigned artifact file only |
+| Implementation subagent (`fleet-task`) | its own worktree or sandbox | anything inside that isolated tree, on its own branch |
+
+The user's primary checkout is their workspace, not the fleet's. A run that leaves a
+modified file, a moved branch pointer, or a dirty index behind has broken something they
+must notice and repair before they can work — and they may not notice.
+
+### Read the latest `main` without checking it out
+
+"Plan against latest `main`" does not mean switch to it. The checkout may be sitting on a
+feature branch, may be behind, may be dirty — none of which you are permitted to change.
+So fetch, then read `origin/main` by ref:
+
+```sh
+git fetch origin                       # safe: updates remote refs only
+git rev-parse origin/main              # the SHA everything in this run is grounded on
+git show origin/main:path/to/file      # file contents at latest main
+git grep -n "<pattern>" origin/main    # search latest main
+git log --oneline origin/main -20
+git diff --stat origin/main...HEAD     # how the current checkout diverges, if at all
+```
+
+Record that `origin/main` SHA once and state it in your report. Facts read from the
+working tree instead can be a colleague's uncommitted experiment, and a plan grounded on
+one is wrong in a way nobody catches until an agent is already building against it.
+
+When a task genuinely needs a real tree at `main` — a build, a test run, a tool that will
+not read from stdin — do **not** check main out. Add a throwaway detached worktree, use
+it, and remove it:
+
+```sh
+git worktree add -q --detach "$SCRATCH/main-ro" origin/main
+# ... read-only use ...
+git worktree remove "$SCRATCH/main-ro"
+```
+
+Detached means no branch is created and no branch pointer moves. Put it in the scratch
+directory, never inside the repo, and remove it when done.
+
 ## An agent's report is a claim, not evidence
 
 Every PR here was written by an agent that also wrote its own PR body, recorded its own test results, and decided for itself when it was done. Nothing in that loop is independent, so nothing in it is evidence.
@@ -80,6 +145,8 @@ git merge-tree --write-tree "$cA" refs/fleet-review/pr-<b>            # exit != 
 ```
 
 Verified on git 2.50.1. Clean up the refs when you are done (`git update-ref -d refs/fleet-review/pr-<n>`).
+
+This is the whole reason the simulation is built out of `merge-tree` and `commit-tree` rather than trial merges: it answers “would these land cleanly?” **without checking anything out, moving any branch, or touching the index or working tree**. Never simulate a landing by actually merging into `main` and undoing it afterwards — a reset that races with anything else in the checkout is exactly the damage the rule above exists to prevent. The private `refs/fleet-review/*` namespace is safe for the same reason: it creates no branches and no remotes.
 
 Also worth a single pass up front, because they are greps rather than judgement: which PRs touch the same files (`gh pr view <n> --json files`), and whether two branches each added the same migration number.
 

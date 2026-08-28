@@ -1,31 +1,110 @@
 ---
 name: fleet-dispatch
 description: |
-  Orchestrate several independent tickets in parallel, one Claude Code Opus agent in YOLO mode per herdr worktree, each producing its own PR. Covers dispatch, ownership boundaries, monitoring, verifying what agents claim, keeping Linear ticket statuses current through the run, merge-order strategy, and cleanup. Use when the user wants multiple tickets/issues implemented at once, asks to "spawn agents for these", or hands over a batch of ready tickets.
+  Take a plan, PRD, or batch of tickets all the way to merged code: slice it into tracer-bullet issues with the `to-issues` skill, derive a dependency graph of what blocks what and what collides with what, schedule the issues into conflict-free waves, then run each wave in parallel — one Claude Code Opus agent in YOLO mode per herdr worktree, each producing its own PR. Covers slicing, wave planning, ownership boundaries, monitoring, verifying what agents claim, keeping Linear or GitHub ticket statuses current through the run, per-wave merge order, and cleanup. Use when the user wants a feature built by parallel agents, hands over a plan or a batch of ready tickets, or asks to "spawn agents for these".
 allowed-tools:
   - Bash
   - Read
   - Write
   - Edit
+  - Skill
 ---
 
 # Fleet dispatch
 
-You are the orchestrator. You do not implement the tickets — you scope them, dispatch one agent per ticket into its own worktree, verify what comes back, and land it.
+You are the orchestrator. You do not implement the tickets — you slice the work into
+issues, work out what depends on what, schedule the issues into waves that cannot conflict
+with each other, dispatch one agent per ticket into its own worktree, verify what comes
+back, and land it.
 
-The companion skill `fleet-task` is what each spawned agent runs. Keep the two in sync: this skill decides *what* goes in a brief, that one defines *how* the agent behaves.
+The run has three parts, and skipping the first two is what turns a parallel fleet into a
+merge-conflict cleanup job:
+
+1. **Slice** (§0) — every run goes through the `to-issues` skill, even when tickets already exist.
+2. **Schedule** (§1–§2) — a dependency graph over two edge types, collapsed into waves.
+3. **Execute** (§3–§11) — one wave at a time; inside a wave, all agents at once.
+
+The companion skill `fleet-task` is what each spawned agent runs. Keep the two in sync: this skill decides *what* goes in a brief, that one defines *how* the agent behaves. `to-issues` supplies the slicing method; this skill supplies the collision and wave logic on top of it.
+
+## `main` is never yours to modify
+
+One rule outranks everything else in this skill. It has no exceptions — not on any
+harness, not in any repo, not for any urgency, not "just this once to check something":
+
+**Never modify the `main` branch, and never do work in the checkout that is sitting on it.**
+
+Concretely, none of these, ever:
+
+- `git checkout main` / `git switch main` to do work, or to try something quickly
+- any commit whose branch is `main`, `--amend` included
+- `git push origin main`, or any push that fast-forwards or force-updates it
+- `git pull`, `git merge`, or `git rebase` run in the primary checkout to move local `main`
+- editing, generating, or deleting a file in the primary checkout's working tree
+- `git stash`, `git reset`, `git clean`, or an install that rewrites a lockfile there
+
+`main` advances exactly one way: **a pull request merges on the remote**, and your local
+copy learns about it with `git fetch`. `git fetch` writes only to `refs/remotes/origin/*`
+— it never moves the local `main` ref and never touches a working tree, which is why it is
+the only main-related command any fleet skill runs. **Never `git pull`.**
+
+Everything else follows from where a role writes:
+
+| Role | Where it works | What it may write |
+|---|---|---|
+| Orchestrator (`fleet-planner`, `fleet-dispatch`, `fleet-review`) | the primary checkout | nothing in it — reads only; artifacts go to the scratch dir |
+| Planning subagent (`fleet-researcher`) | the shared checkout | nothing in it — its assigned artifact file only |
+| Implementation subagent (`fleet-task`) | its own worktree or sandbox | anything inside that isolated tree, on its own branch |
+
+The user's primary checkout is their workspace, not the fleet's. A run that leaves a
+modified file, a moved branch pointer, or a dirty index behind has broken something they
+must notice and repair before they can work — and they may not notice.
+
+### Read the latest `main` without checking it out
+
+"Plan against latest `main`" does not mean switch to it. The checkout may be sitting on a
+feature branch, may be behind, may be dirty — none of which you are permitted to change.
+So fetch, then read `origin/main` by ref:
+
+```sh
+git fetch origin                       # safe: updates remote refs only
+git rev-parse origin/main              # the SHA everything in this run is grounded on
+git show origin/main:path/to/file      # file contents at latest main
+git grep -n "<pattern>" origin/main    # search latest main
+git log --oneline origin/main -20
+git diff --stat origin/main...HEAD     # how the current checkout diverges, if at all
+```
+
+Record that `origin/main` SHA once and state it in your report. Facts read from the
+working tree instead can be a colleague's uncommitted experiment, and a plan grounded on
+one is wrong in a way nobody catches until an agent is already building against it.
+
+When a task genuinely needs a real tree at `main` — a build, a test run, a tool that will
+not read from stdin — do **not** check main out. Add a throwaway detached worktree, use
+it, and remove it:
+
+```sh
+git worktree add -q --detach "$SCRATCH/main-ro" origin/main
+# ... read-only use ...
+git worktree remove "$SCRATCH/main-ro"
+```
+
+Detached means no branch is created and no branch pointer moves. Put it in the scratch
+directory, never inside the repo, and remove it when done.
 
 ## Autonomous run contract
 
 Treat the approved preflight as authorization to carry the named implementation batch
 through scoping, worktree creation, agent orchestration, tracker transitions,
 verification, landing, and safe cleanup. Do not ask for permission between phases, per
-ticket, when an agent reports back, or after routine status updates, and do not turn
-progress snapshots into “continue?” gates.
+ticket, per wave, when an agent reports back, or after routine status updates, and do not
+turn progress snapshots or wave boundaries into “continue?” gates — an approved wave plan
+is approval for every wave in it.
 
-Before launching, make one concise preflight request that enumerates every ticket and
-the intended worktree, unattended-agent, commit, push, PR, tracker, review, merge, and
-cleanup actions. Obtain every explicit approval required by repository or safety rules
+Before launching, make one concise preflight request that enumerates the slice
+breakdown, the dependency graph, the wave plan, every ticket, and the intended
+issue-creation, worktree, unattended-agent, commit, push, PR, tracker, review, merge, and
+cleanup actions. The `to-issues` approval quiz (§0) is folded into this request — one
+message, one approval, covering both the breakdown and the run. Obtain every explicit approval required by repository or safety rules
 for those enumerated changes in that single request. Once granted, continue autonomously
 until the fleet reaches a terminal outcome. Ask again only when an action falls outside
 that approved batch, is destructive or irreversible beyond the documented safe cleanup,
@@ -92,7 +171,7 @@ before the short name. This lets a human identify the assignment directly from
 the Herdr workspace/terminal list without opening the agent transcript. For the
 whole run the label also carries a bracketed stage tag as its first token —
 `[queued]`, `[running]`, `[review]`, `[blocked]`, `[done]`, `[failed]` — kept
-current per §5, so the list doubles as a live status board:
+current per §8, so the list doubles as a live status board:
 `[review] CAP-331 retry queue`.
 
 Before creating a worktree, resolve the assignment identity. Pass the identifier
@@ -114,7 +193,7 @@ herdr worktree create ... | python3 -c \
 ```
 
 ```sh
-# Stage titles — keep the visible labels current as state changes (§5)
+# Stage titles — keep the visible labels current as state changes (§8)
 herdr workspace rename <ws> "[running] <TICKET> short name"
 herdr tab rename <tab> "[running] <TICKET> short name"
 ```
@@ -213,8 +292,10 @@ In Review, Done, Canceled, Duplicate.
 
 | Moment | State | Who does it |
 |---|---|---|
-| Ticket picked for this fleet run | `In Progress` + assignee | orchestrator, at launch |
+| Slice published as a new issue (§0) | the tracker's ready state (`ready-for-agent` on GitHub), parented to the source ticket, **no cycle/milestone** | orchestrator, at slicing |
+| Ticket picked for this fleet run | `In Progress` + assignee | orchestrator, at its wave's launch |
 | Agent's PR is open | `In Review` + comment with PR link | the agent (`fleet-task`) |
+| **Its dispatch is complete — PR open and verified** | **`In Review`, confirmed or set** | **orchestrator, at §9** |
 | Agent blocked or cannot finish | back to `Todo` + comment naming the blocker | the agent |
 | PR merged | `Done` + comment with the merge commit | orchestrator, at land |
 | Agent never started / dispatch aborted | revert to the state you found | orchestrator |
@@ -227,16 +308,250 @@ Rules that keep this honest:
 - **Move it when the work actually starts, not when you decide to dispatch.** Set
   `In Progress` after `herdr agent list` confirms the agent is running in its worktree. A
   ticket marked in progress by an agent that failed to launch is worse than no update.
-- **Change only `state` and `assignee`.** `save_issue` leaves omitted fields alone — never
-  pass `description` or `patch` from this skill. Descriptions belong to `fleet-planner`.
+  This is per wave: a wave-3 ticket stays in the ready state while waves 1 and 2 run, and
+  its `## Wave` section is what explains the wait to anyone who looks.
+- **Change only `state` and `assignee` once a run is under way.** `save_issue` leaves
+  omitted fields alone. The two exceptions are both scheduling data this skill owns:
+  publishing the issue in §0, and correcting a `## Touches` or `## Wave` section when the
+  schedule changes (§9, §11). Never rewrite `What to build` or `Acceptance criteria` —
+  those belong to `to-issues` and `fleet-planner`.
 - **Never move a ticket to `Done` off an agent's claim.** `Done` requires a merge commit
   you read from `gh`, not a report line.
+- **`In Review` is the orchestrator's to guarantee, not the agent's to be trusted with.**
+  `fleet-task` sets it when it opens the PR, but an agent that crashed, timed out, or hit a
+  tracker error after pushing never got there — and the ticket then sits in `In Progress`
+  with a finished PR attached to it. The moment you finish verifying a ticket's PR (§9),
+  re-fetch the issue and set `In Review` yourself if it is not already there. Confirming
+  costs one call; assuming costs a ticket nobody knows is ready.
+- **Never put a slice in a cycle, and never move the parent's.** Cycles are commitments; a
+  breakdown is not. New sub-issues are created without `cycle`, then re-fetched and cleared
+  with `cycle: null` if the team's settings attached one anyway (§0). The parent ticket's
+  cycle is not yours to change at any point in the run.
 - **Verify the write.** Re-fetch with `get_issue` and check the state came back as you set
   it. A tracker call can return an error and still have applied, or vice versa.
 
 If the batch is not on Linear, do the equivalent on whatever tracker it is on (the GitHub path above for GitHub issues), and say so.
 
-## 0. Before dispatching anything
+## 0. Slice the work with `to-issues`
+
+**Every run starts here**, whatever the input looked like — a plan, a PRD, a parent issue,
+a paragraph the user typed, or a batch of tickets someone else already wrote. All of it
+goes through the `to-issues` skill before a worktree exists.
+
+This is not tidiness. The wave plan in §2 is computed from slice boundaries and
+`Blocked by` edges; you cannot compute it from tickets whose boundaries you never
+examined. A batch that arrives pre-written still gets sliced — you are validating the
+boundaries, not doubting the author.
+
+Read `to-issues` and follow its process. Three things change for a fleet run.
+
+**The quiz folds into the preflight.** `to-issues` step 4 asks the user to approve the
+breakdown interactively. Do not run that as its own round trip and then ask for preflight
+approval again. Hold the breakdown, finish §1 and §2, and put the slices, the dependency
+graph, and the wave plan into the **single** preflight message the Autonomous run contract
+requires. One approval covers the slicing and the run.
+
+**When tickets already exist, you are reconciling, not creating.** Fetch every ticket's
+full body, treat the batch as the source plan, produce a slice set, and then say plainly
+in the preflight how the two line up:
+
+- a slice that maps 1:1 onto an existing ticket → reuse that ticket, do not open a duplicate
+- an existing ticket too thick to be one PR (cuts one layer, or needs two) → propose splitting it, naming the children
+- a slice with no ticket → a real gap the batch missed; propose creating it
+- a ticket with no slice → either already shipped or out of scope; say which, and leave it alone
+
+Never close or silently rewrite an existing ticket. Splitting means new child issues plus
+a comment on the parent. The preflight approval is what authorizes those writes.
+
+**Publish through the fleet's tracker, not `to-issues`' own.** `to-issues` resolves the
+tracker from `docs/agents/issue-tracker.md`; fleet-dispatch resolves it from the
+environment (Linear MCP tools → Linear, else `gh repo view` → GitHub issues — see "The
+tracker must reflect reality"). Where the two disagree, the fleet's resolution wins and
+you say so in the preflight, because the entire run's state machine is built on it. The
+ready-state label is the one place they already agree: `to-issues` publishes with the
+triage vocabulary's ready label (`ready-for-agent` by default), which is exactly what
+fleet-dispatch expects to pick up.
+
+Publish in dependency order (blockers first) so `Blocked by` can reference real
+identifiers, exactly as `to-issues` says.
+
+### Slices are sub-issues, and they do not go in the cycle
+
+The slices are a breakdown, not new commitments. The team already committed to the parent
+ticket; putting twelve sub-issues beside it in the same cycle triples the cycle's apparent
+scope, wrecks its velocity and burndown numbers, and buries the one line on the board that
+someone actually planned. **Only a parent-level ticket belongs in a cycle.**
+
+On Linear, every slice is created with a parent and with no cycle:
+
+```
+save_issue(team: "<team>", title: "<slice>", description: "<body>",
+           parentId: "<PARENT>", labels: [...])   # note: no `cycle` argument
+```
+
+Omitting `cycle` is not enough on its own. Linear can attach one anyway — teams with cycles
+enabled auto-assign new issues to the active cycle, and a sub-issue can pick up its
+parent's. So **re-fetch and clear it**:
+
+```
+get_issue(id: "<NEW>")            # read the cycle back
+save_issue(id: "<NEW>", cycle: null)   # only if one came back attached
+get_issue(id: "<NEW>")            # confirm it is gone
+```
+
+Do this for every slice you create, and say in the preflight that new issues land outside
+the cycle. If a slice legitimately needs to be in the cycle — the user says so, or it is
+the parent — that is their call to make explicitly, not a default you fall into.
+
+**Never touch the parent's cycle.** The parent stays exactly where the team put it. This
+skill removes a cycle only from an issue it just created, and never sets one on anything.
+
+While you are there, publish the `blocks` edges as real relations rather than only as prose
+in the body — `save_issue` takes `blockedBy` and `blocks`, both append-only. A dependency
+Linear knows about survives this run; one that lives only in a `## Blocked by` heading does
+not.
+
+**On GitHub**, the same intent: create sub-issues without adding them to the parent's
+milestone or project board column. Milestones are the closest thing to a cycle, and the
+reasoning is identical — the commitment is the parent.
+
+### Extend the issue body with what the fleet needs
+
+`to-issues`' template carries Parent / What to build / Acceptance criteria / Blocked by.
+A fleet run needs two more sections, published **into the issue body** so a later run — or
+a human, or `fleet-review` — can reconstruct the schedule without re-deriving it:
+
+```markdown
+## Touches
+
+- `path/or/glob` — owns | additive | reads
+- `path/or/glob` — owns | additive | reads
+
+## Wave
+
+Wave <n> of <total>. Collides with: <issue refs, or "nothing">.
+```
+
+- **owns** — this slice is the one ticket permitted to change that surface's *shape*.
+- **additive** — it appends without redefining what is already there.
+- **reads** — it depends on the surface and does not write it.
+
+Keep the list to surfaces that matter: shared registries, schemas, enums, constants,
+prompt text, migrations, test helpers, generated files. It is a collision map, not a file
+manifest — listing every file the slice will touch makes the graph in §1 useless.
+
+Write `Touches` while drafting the slice. Write `Wave` after §2 has computed it; if you
+published before waves existed, go back and fill it in. An issue whose `## Wave` section
+is empty is an issue whose dispatch order nobody can reconstruct.
+
+## 1. Build the dependency graph
+
+Two kinds of edge, and conflating them produces either needless serialization or a merge
+pile-up:
+
+| Edge | Means | Source | Consequence |
+|---|---|---|---|
+| **blocks** | B cannot be *built* until A exists — B needs A's schema, endpoint, or type | `to-issues`' `Blocked by`, per slice | B must land in a strictly later wave than A |
+| **collides** | B and A can be built independently but *write the same surface* | derived here, from the `Touches` sets | A and B may not run in the same wave |
+
+`blocks` is directed and semantic. `collides` is undirected and physical. Waves come from
+both; neither alone is enough.
+
+**Derive `collides` by intersection.** Two slices collide when their `Touches` sets
+overlap on an entry either one marks `owns`. Two `additive` entries on the same file are a
+*soft* collision — they conflict only if they land on the same lines, which is tolerable
+and expected. Two `reads` never collide.
+
+**Then look past the intersection.** Two slices can share no path and still collide
+through a generated file, a lockfile, a snapshot, a barrel export, or a migration sequence
+number that both consume. For every pair the intersection called clean, ask: does either
+one regenerate something the other reads? Add the edge if it does.
+
+**Where a collision is expensive and you are unsure, say which instrument you used.**
+Before the code exists, a collision edge is a judgement from the `Touches` sets. At land
+time it becomes a measurement — `git merge-tree`, the same instrument `fleet-review` uses
+to order landings. Never present the judgement as if it were the measurement.
+
+**A `blocks` cycle is a slicing bug, not a scheduling problem.** If A blocks B and B
+blocks A, the slice boundary is in the wrong place. Merge the two slices, or pull the
+shared piece into a third slice that precedes both. Never resolve a cycle by picking an
+order — you would dispatch an agent against an interface that does not exist yet. Report
+the cycle and your fix in the preflight rather than quietly rewriting the breakdown.
+
+A slice that collides with nearly everything — a tool registry, a formatter config, a
+shared constants file — is a signal, not an obstacle. Make it its own wave-1 ticket that
+lands first and unblocks the rest, instead of letting it drag every other ticket into
+serialization.
+
+## 2. Plan the waves
+
+A **wave** is a set of tickets that can run in parallel and land together without touching
+each other's surfaces. Waves run one at a time; the tickets inside one run all at once.
+
+Compute them:
+
+1. **Topological levels from `blocks`.** Level 0 is every slice with no blockers; level *n*
+   is every slice all of whose blockers sit below *n*. This is the floor — a slice can
+   never run earlier than its level.
+2. **Split each level by `collides`.** Within a level, colour the collision graph: walk the
+   level in descending collision-degree order and place each slice in the lowest-numbered
+   wave at that level that contains nothing it collides with.
+3. **Number the waves globally**, in order.
+
+Prefer wide waves over many waves — parallelism is the whole point — but never widen a
+wave by ignoring a collision edge. A wave of six that produces two conflicted rebases is
+slower than two waves of three.
+
+State the plan before anything is dispatched, and put this table in the preflight:
+
+```text
+Wave 1 (3 agents, no blockers)      #101 tool registry [first lander] · #104 config schema · #107 docs
+Wave 2 (2 agents, blocked by #101)  #102 retry queue · #105 backoff policy
+Wave 3 (1 agent,  blocked by #102)  #103 dead-letter handling
+
+Early-start eligible: #105 (no collides edge into wave 1)
+Soft collisions accepted: #104 ↔ #107 both append to CHANGELOG.md
+```
+
+Each wave nominates its own **first lander** — the ticket owning the most shared surface
+*in that wave* — exactly as §4 describes. First-lander is a within-wave concept; across
+waves the barrier already does the ordering.
+
+### The barrier, and the one way around it
+
+**Wave *n* fully lands on `main` before wave *n+1*'s worktrees are created.** Every
+wave-*n+1* worktree is cut from the *updated* `origin/main`, so its agent sees the schema,
+registry, and types wave *n* just added and never rebases across them. That is the entire
+mechanism by which this avoids merge conflicts. Do not weaken it because a wave is running
+late.
+
+**The escape hatch.** A wave-*n+1* ticket may be cut early, from the current `origin/main`,
+when both hold:
+
+- it has **no `collides` edge** into any ticket in wave *n*, and
+- every one of its `blocks` predecessors has **already merged** (read from `gh`, not from
+  an agent's report)
+
+Both are checkable. Check them, and say in your update that you did. An early-started
+ticket still lands in its own wave's slot, after wave *n* is fully merged — starting early
+buys agent time, not merge priority.
+
+Nothing else jumps the barrier. "Probably fine" and "only touches tests" do not qualify;
+if a ticket really had no collision edge, the graph would already say so.
+
+### When a wave does not finish cleanly
+
+Do not stall the plan on one blocked agent. Land the rest of wave *n*, then decide per
+dependent ticket: a ticket whose blocker never landed moves to a later wave or drops out of
+the run entirely. Recompute the remaining waves against what actually merged rather than
+against the original plan, tell the user which tickets you deferred and why, and update
+each affected issue's `## Wave` section so the tracker still matches the schedule.
+
+## 3. Before dispatching a wave
+
+**§3 through §7 run once per wave, not once per run.** `main` moves between waves — that
+is the point of the barrier — so re-fetch, re-read the base, and re-check readiness at the
+top of every wave. Reusing wave 1's base SHA for wave 2 quietly undoes the barrier.
 
 **Confirm the tickets are actually ready.** A stale ticket costs an agent an hour. If descriptions were written more than a day or two ago, or PRs have merged since, spot-check two or three against the code and tell the user what has drifted. Say it plainly rather than dispatching against fiction.
 
@@ -247,34 +562,66 @@ git fetch origin
 git log --oneline origin/main..main   # anything here is LOCAL ONLY
 ```
 
-Base worktrees on `origin/main`, not local `main`. If local `main` is ahead, every branch you cut carries those unpushed commits into its PR diff, and reviewers see someone else's work in your change. If the local commits look redundant, prove it before suggesting they be dropped:
+Base worktrees on `origin/main`, always — never on local `main`. If local `main` is ahead, every branch you cut from it carries those unpushed commits into its PR diff, and reviewers see someone else's work in your change.
+
+Local `main` being ahead is something you **report, not repair**. Do not reset it, do not push it, do not drop commits from it: it is the user's branch and those commits are theirs. Say what you found, base off `origin/main` regardless, and let them decide. If they ask whether the local commits are redundant, answer it in a throwaway detached worktree in the scratch dir — never in the primary checkout:
 
 ```
-git worktree add -q --detach /tmp/verify origin/main
-git -C /tmp/verify cherry-pick --no-commit <sha>
-git -C /tmp/verify diff --stat HEAD    # empty output = fully redundant
+git worktree add -q --detach "$SCRATCH/verify" origin/main
+git -C "$SCRATCH/verify" cherry-pick --no-commit <sha>
+git -C "$SCRATCH/verify" diff --stat HEAD    # empty output = fully redundant
+git worktree remove --force "$SCRATCH/verify"
 ```
 
-`git cherry` reporting `+` is not proof of anything — patch-ids differ whenever surrounding context moved.
+`git cherry` reporting `+` is not proof of anything — patch-ids differ whenever surrounding context moved. Even a proven-redundant commit is the user's to drop, not yours.
 
-**Map the collisions before you write a single brief.** For each pair of tickets, ask which files and which *regions* they touch. Anything shared — a tool registry, a system prompt, a shared constant, a protocol union — needs one named owner. Write the ownership table down; it goes verbatim into every brief.
+**Re-check this wave's collision edges against what wave *n-1* actually merged.** §1 built
+the graph from the `Touches` sets before any code existed; by now the earlier waves have
+landed real diffs. An agent that touched more than its `Touches` section promised can have
+created a collision inside this wave that the original graph does not show:
 
-## 1. Declare ownership boundaries
+```
+git diff --stat origin/main@{1} origin/main     # what the last wave actually changed
+```
+
+Compare that against the `Touches` entries of every ticket in this wave. A new overlap
+means split the wave — move the later-scheduled ticket to a wave of its own — and update
+both issues' `## Wave` sections. Say that you re-checked, and say what changed if anything
+did. Then carry the surviving edges into the ownership table in §4.
+
+## 4. Declare ownership boundaries inside the wave
 
 This is the difference between four mergeable PRs and four days of conflict archaeology.
+The wave plan already guarantees no two tickets in this wave *own* the same surface —
+that is what a `collides` edge would have meant. §4 is about the residue: the `additive`
+and `reads` entries, which the wave plan deliberately tolerates.
 
 For every shared surface, name exactly one ticket as owner. Every other brief says "X owns this, keep your edits additive, do not redefine it." Typical shared surfaces: a tool's parameter schema, a shared cap or constant, a prompt paragraph, an enum, a result-type union, a test helper's mock factory.
 
-Nominate one ticket as the **first lander** — usually whichever owns the most shared surface — and say so in every brief. The others are written against its shape.
+Nominate one ticket **in this wave** as the **first lander** — usually whichever owns the most shared surface — and say so in every brief in the wave. The others are written against its shape. Each wave gets its own first lander; the choice does not carry over.
 
 Accept that additive edits to the *same line* still conflict. That is fine and expected; what you are preventing is two agents redesigning the same interface in incompatible ways.
 
-## 2. Create the worktrees
+The ownership table you write here goes verbatim into every brief in the wave, and it must
+match the `## Touches` sections published on the issues. If you find yourself writing an
+owner into the table that the issue body contradicts, the issue is the thing to fix —
+otherwise the next run recomputes the wave plan from a lie.
+
+## 5. Create the worktrees
 
 ```
 herdr worktree create --workspace <src-ws> --branch <branch> --base origin/main \
-  --label "[queued] <TICKET> short name" --no-focus
+  --label "[queued] w<n> <TICKET> short name" --no-focus
 ```
+
+Create only this wave's worktrees. Do not pre-create the whole run's worktrees up front:
+a wave-*n+1* worktree cut now is cut from the wrong base, which is precisely the failure
+the barrier exists to prevent. The one exception is an early-start ticket that passed both
+checks in §2 — cut it now, and note in your update that you verified both conditions.
+
+`--base origin/main` means the `origin/main` that exists *at the top of this wave*. Confirm
+it with `git rev-parse origin/main` after the `git fetch` in §3 and record the SHA; every
+worktree in the wave must report that same base.
 
 Parse `result.root_pane.pane_id`, `result.worktree.path` and `result.workspace.workspace_id` from the response (JSON by default — there is no `--json` flag). Each worktree gets its own herdr workspace with a root pane already `cd`'d into it. Keep the three values per ticket; you need the workspace id again at cleanup.
 
@@ -284,15 +631,25 @@ or pane before starting the agent; never launch an unnamed fleet terminal.
 
 Verify every worktree before launching: right branch, right base SHA, clean tree.
 
-## 3. Write the briefs
+## 6. Write the briefs
 
 One shared `_common.md` plus one file per ticket, in the scratchpad — **never inside a worktree**, or it shows up as an untracked file and a yolo-mode agent may commit it.
 
 The shared brief carries: read the ticket and re-verify it against the code; read the repo's `AGENTS.md` / `CLAUDE.md`; record a test baseline *before* editing and never fix unrelated pre-existing failures; scope discipline; real verification with pasted output; PR conventions; and how to report back.
 
-Each per-ticket brief adds: the resolved Linear/GitHub issue identifier and direct URL (or an explicit `Remote ticket: unavailable`), the ownership table, a definition of done, and — the highest-value part — **the landmines**. Anything you already know that would cost the agent time or produce a wrong result: a function that swallows errors, a test helper that lacks a mock, a constant applied in more places than the ticket says, a measured timing that contradicts the plan. If a prior review surfaced these, they belong here verbatim.
+Each per-ticket brief adds: the resolved Linear/GitHub issue identifier and direct URL (or an explicit `Remote ticket: unavailable`), the ownership table, this ticket's `## Touches` list verbatim from the issue, its wave number and who else is in the wave, a definition of done, and — the highest-value part — **the landmines**. Anything you already know that would cost the agent time or produce a wrong result: a function that swallows errors, a test helper that lacks a mock, a constant applied in more places than the ticket says, a measured timing that contradicts the plan. If a prior review surfaced these, they belong here verbatim.
 
-## 4. Launch
+For a wave after the first, the brief also names **what the previous waves already
+landed** — the schema, registry, or type this ticket was scheduled to wait for, and the
+merge commit it arrived in. Without that line the agent re-derives, or worse re-implements,
+the thing the barrier just handed it. Add one sentence per landed dependency:
+`#101 landed the tool registry in <sha>; register your tool there, do not create a second registry.`
+
+Tell each agent to keep its diff inside its `## Touches` list, and to report it in the
+durable report rather than silently widening scope if it genuinely must go outside. A
+ticket that quietly touches an unlisted shared file is what breaks the *next* wave's plan.
+
+## 7. Launch the wave
 
 ```
 herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"Assignment: <TICKET> — <short name>. Ticket: <Linear/GitHub URL, or 'unavailable'>. Use the fleet-task skill for <TICKET>. Brief: <abs path>. Orchestrator pane: <your pane>. Report file: <abs path>. Work autonomously; do not ask me questions.\""
@@ -317,9 +674,14 @@ save_issue(id: "<TICKET>", state: "In Progress", assignee: "<the human>")
 
 Record what each ticket's state was beforehand. Any ticket whose agent did not come up stays where it was — and you tell the user which ones those are.
 
-In the same step, restamp every confirmed ticket's workspace and tab from `[queued]` to `[running] <TICKET> short name`, and set your own tab to `[dispatch 0/<total>] <batch name>` — the title lifecycle in §5 starts here.
+In the same step, restamp every confirmed ticket's workspace and tab from `[queued] w<n>` to `[running] w<n> <TICKET> short name`, and set your own tab to `[w<n>/<waves> dispatch 0/<total>] <batch name>` — the title lifecycle in §8 starts here.
 
-## 5. Manage while they run
+Launch the whole wave before yielding. Every agent in a wave is dispatch-independent by
+construction, so submit all of their prompts, confirm all of them running, and move all of
+their tickets in one pass — then yield. Launching a wave one agent at a time, waiting for
+each, throws away the parallelism the wave plan was computed to produce.
+
+## 8. Manage while they run
 
 **Never poll agents for progress.** The subagents report back through the push path below.
 Do not loop over `herdr agent list`, `herdr pane read`, report files, worktrees, or PR lists
@@ -359,19 +721,32 @@ and any PR metadata already verified. Keep assignments in dispatch order and use
 format:
 
 ```text
-Fleet progress: [######----] 3/5 settled
+Fleet progress: [######----] wave 2 of 3 · 3/5 settled this wave · 4/9 tickets landed overall
 
+Wave 1 — landed
+[done]    CAP-330 — merged in a1b2c3d
+
+Wave 2 — running
 [done]    CAP-331 — PR opened, verification pending
 [done]    CAP-332 — verified and ready to merge
 [blocked] CAP-333 — typecheck failure
 [running] CAP-334 — implementing
 [running] CAP-335 — running tests
+
+Wave 3 — queued (blocked by CAP-331, CAP-334)
+[queued]  CAP-336 · CAP-337 · CAP-338
 ```
 
+Group by wave, always show every wave including ones that have already landed and ones
+not yet started, and name what each queued wave is waiting on. A user reading this must be
+able to tell how much of the *run* is left, not just how much of the current wave — a
+5/5 wave bar next to two untouched waves reads as "nearly done" and is not.
+
 The bar is always 10 ASCII cells: `#` for settled capacity and `-` for remaining
-capacity. Compute filled cells as `floor(10 * settled / total)`, except that a fully
-settled fleet must render all 10 cells. The fraction is the source of truth when the
-bar rounds down.
+capacity, and it tracks the **whole run** — compute filled cells as
+`floor(10 * landed_tickets / total_tickets)` across every wave, except that a fully
+landed fleet must render all 10 cells. The fractions in the header are the source of truth
+when the bar rounds down.
 
 Count an assignment as **settled** only when its durable report records a terminal
 outcome: PR ready/open, completed with no PR expected, blocked/cannot finish, or failed.
@@ -393,22 +768,29 @@ Each ticket's workspace **and** tab get the same string (both ids come from the
 
 | Moment | Label |
 |---|---|
-| Worktree created, agent not yet confirmed | `[queued] <TICKET> short name` |
-| Agent confirmed running via `herdr agent list` | `[running] <TICKET> short name` |
-| PR open (read from `gh`), verification pending | `[review] <TICKET> short name` |
-| Agent reports a blocker | `[blocked] <TICKET> short name` |
-| PR merged and verified | `[done] <TICKET> short name` |
-| Agent failed / nothing landed | `[failed] <TICKET> short name` |
+| Worktree created, agent not yet confirmed | `[queued] w<n> <TICKET> short name` |
+| Agent confirmed running via `herdr agent list` | `[running] w<n> <TICKET> short name` |
+| PR open (read from `gh`), verification pending | `[review] w<n> <TICKET> short name` |
+| Dispatch complete — PR verified, ticket set to `In Review` | `[review] w<n> <TICKET> short name` |
+| Agent reports a blocker | `[blocked] w<n> <TICKET> short name` |
+| PR merged and verified | `[done] w<n> <TICKET> short name` |
+| Agent failed / nothing landed | `[failed] w<n> <TICKET> short name` |
 
-Your own tab carries the fleet-wide fraction, using the same **settled** definition as
-the progress bar: `[dispatch <settled>/<total>] <batch name>` while running, then
+The wave number is part of the label for the whole run. It is the only way a human
+scanning the workspace list can tell a ticket that is legitimately not started yet from
+one that stalled. A ticket moved to a different wave (§2, "When a wave does not finish
+cleanly") gets relabelled at the same moment its issue body does.
+
+Your own tab carries the wave position and the fleet-wide fraction, using the same
+**settled** definition as the progress bar:
+`[w<n>/<waves> dispatch <settled>/<total>] <batch name>` while running, then
 `[done <landed>/<total>] <batch name>` (or `[failed <landed>/<total>] …` if the run
 aborts) as the terminal title:
 
 ```sh
-herdr workspace rename <ws> "[review] CAP-331 retry queue"
-herdr tab rename <tab> "[review] CAP-331 retry queue"
-herdr tab rename "$HERDR_TAB_ID" "[dispatch 3/5] payments batch"
+herdr workspace rename <ws> "[review] w2 CAP-331 retry queue"
+herdr tab rename <tab> "[review] w2 CAP-331 retry queue"
+herdr tab rename "$HERDR_TAB_ID" "[w2/3 dispatch 3/5] payments batch"
 ```
 
 Rename on transitions you have **verified**, not on claims — a label moves to `[review]`
@@ -435,7 +817,7 @@ Prefer pointing at a file over pasting multi-line text into a TUI input.
 
 Route cross-agent questions through yourself. Never let two autonomous agents negotiate shared-file ownership directly.
 
-## 6. Verify — do not trust the report
+## 9. Verify — do not trust the report
 
 An agent reporting "tests pass, PR up" is a claim, not evidence. For each PR:
 
@@ -443,14 +825,46 @@ An agent reporting "tests pass, PR up" is a claim, not evidence. For each PR:
 - Check the diff touches only the files the ticket scoped.
 - Check each landmine you warned about was actually handled: `gh pr diff <n> | grep -n <marker>`.
 - Check the ownership boundary held — that the non-owner did not redefine the owner's surface.
+- **Check the diff stayed inside the ticket's `## Touches` list.** `gh pr view <n> --json files` against the published list. A file outside it is not necessarily wrong, but it is an unplanned collision edge, and it is the input to §3's re-check for every later wave. Note it explicitly and, if the surface is shared, amend the issue's `## Touches` section so the graph stops being wrong.
+
+**Then close the ticket's dispatch out on the tracker, in the same step.** A ticket whose
+PR you have just verified is in review, and the board must say so before you move on:
+
+```
+get_issue(id: "<TICKET>")                       # what state is it actually in?
+save_issue(id: "<TICKET>", state: "In Review")  # only if it is not already there
+get_issue(id: "<TICKET>")                       # confirm the write applied
+```
+
+On GitHub, the equivalent label swap: `in-progress` → `in-review`. Add the PR link as a
+comment if `fleet-task` did not. Do this per ticket as you verify it, not in a batch at the
+end of the wave — the gap between "PR is ready" and "the tracker says so" is exactly when
+someone else picks the ticket up.
 
 Report what you verified and what you did not. If an agent's claim turns out wrong, say so plainly.
 
-For a batch of more than two PRs, or any batch with real shared surface, hand this step to the **`fleet-review`** skill instead of doing it inline. It fans out a subagent per PR per dimension and — the part you cannot do serially here — measures a merge order by simulating each pairwise landing rather than reasoning about it. §7 below then takes its order from what that returns. Include this conditional review and its roughly `4N` additional agents in the original preflight; once approved there, launch it without another permission gate.
+Verify a wave's PRs as they arrive rather than waiting for the wave to complete — the
+barrier is on *landing*, not on verification, and a wave whose four PRs are all verified
+lands in one pass instead of four.
 
-## 7. Land them
+For a wave of more than two PRs, or any wave with real shared surface, hand this step to the **`fleet-review`** skill instead of doing it inline. It fans out a subagent per PR per dimension and — the part you cannot do serially here — measures a merge order by simulating each pairwise landing rather than reasoning about it. §10 below then takes its order from what that returns. Run it per wave, on that wave's PRs. Include this conditional review and its roughly `4N` additional agents *per qualifying wave* in the original preflight; once approved there, launch it at each wave boundary without another permission gate.
 
-Merge the first lander, then rebase each sibling onto the updated base one at a time, cheapest conflict first, hardest last.
+## 10. Land the wave
+
+Land the wave as a unit: merge the wave's first lander, then rebase each sibling in the
+wave onto the updated base one at a time, cheapest conflict first, hardest last.
+
+**Every merge here happens on the remote, through the PR.** `gh pr merge <n>` — never a
+local `git merge` into `main`, never a `git push origin main`. Every rebase happens inside
+that sibling's own worktree, on its own branch, and is delivered by force-pushing that
+branch. The primary checkout is not involved in landing at all; the only command you run
+in it is `git fetch`. If you catch yourself about to check out `main` to fix a merge, the
+fix belongs in a worktree instead.
+
+Waves are ordered by the plan; tickets *within* a wave are ordered here. Never reach into
+a later wave for a PR that happens to be ready — an early-started ticket's PR waits for its
+own wave's slot, and merging it early is the one move that turns the barrier back into an
+ordinary free-for-all.
 
 If `fleet-review` ran, take its order rather than re-deriving one — it simulated each pairwise landing with `git merge-tree`, which is measurement, not judgement. Where its order contradicts your instinct, check the simulation before overriding it.
 
@@ -472,7 +886,32 @@ When two sibling PRs set the same constant to different values with contradictor
 
 Space out force-pushes. Two in quick succession can leave a CI/preview build wedged; if a deploy fails while the build passes locally, reproduce the build locally first, then re-trigger with an empty commit rather than assuming the code is broken.
 
-## 8. Close the loop
+### Close the wave, then open the next one
+
+A wave is closed when every one of its tickets has reached a terminal outcome — merged, or
+explicitly deferred/dropped with the user told. Only then:
+
+```
+git fetch origin
+git rev-parse origin/main                 # the new base for wave n+1
+git log --oneline <old-base>..origin/main # what wave n actually put on main
+```
+
+Then, in one pass:
+
+1. Clean up wave *n*'s worktrees per §11's safety checks — do not carry a run's worth of stale worktrees to the end.
+2. Re-check wave *n+1*'s collision edges against that `git log` (§3).
+3. Re-render the fleet progress snapshot and restamp your tab to `[w<n+1>/<waves> dispatch 0/<total>]`.
+4. Go back to §3 for wave *n+1*.
+
+Do not ask whether to continue. The approved wave plan authorizes every wave in it; a wave
+boundary is a checkpoint you report at, not a gate you stop at. Report what landed, what
+the new base is, and what wave *n+1* will run — then run it.
+
+## 11. Close the loop
+
+Run this at the end of the whole plan, not at each wave boundary — §10's wave close
+handles the per-wave part and defers the rest here.
 
 Post each PR link back to its ticket, with the merge commit and any decision a reviewer would otherwise reverse-engineer from the diff.
 
@@ -481,6 +920,11 @@ Then settle every ticket's state against what actually happened — this is the 
 - **Merged** → `Done`, with the merge commit SHA you read from `gh`, not from a report line.
 - **PR open, not merged** → `In Review` (the agent should already have set this; confirm rather than assume, since an agent that crashed after pushing never got there).
 - **No PR** → back to whatever state you found it in, plus a comment saying why it did not land.
+- **Never dispatched** (its wave was dropped, or its blocker never landed) → leave it in the ready state, and comment naming the blocker and the wave it was scheduled into. These are the tickets a follow-up run picks up, and a ticket with no explanation of why it was skipped is one nobody will trust.
+
+Also settle the schedule itself. If waves were re-planned mid-run, the `## Wave` sections
+published in §0 no longer match what happened — correct them, so the next run's graph
+starts from the truth rather than from the original guess.
 
 Verify each write by re-fetching the issue — a tracker response that errors on size may still have applied, and one that looks fine may not have.
 
@@ -501,7 +945,15 @@ Tell the user which worktrees you removed, which you kept, and why.
 
 ## Reporting to the user
 
-Lead with what landed and what is blocked. State where every ticket ended up in the tracker, including any you reverted. Name every decision you made on their behalf. Be explicit about the difference between "I verified this" and "the agent claimed this." If you pushed something broken, or read a result wrong, say so — a fleet run produces too much output for a user to audit, so your account of it is the only thing they have.
+Lead with what landed and what is blocked, wave by wave. Give the shape of the run first —
+how many slices, how many waves, why the waves were drawn where they were — then the
+outcomes. The wave plan is the part of a fleet run a user cannot reconstruct from the PR
+list, and it is the part that explains why some tickets started an hour after others.
+
+State where every ticket ended up in the tracker, including any you reverted, deferred, or
+never dispatched. Name every decision you made on their behalf — the slice boundaries you chose, any
+existing ticket you proposed splitting, every collision edge you judged rather than
+measured, and any wave you re-planned mid-run. Be explicit about the difference between "I verified this" and "the agent claimed this." If you pushed something broken, or read a result wrong, say so — a fleet run produces too much output for a user to audit, so your account of it is the only thing they have.
 
 ### PR TL;DR on request
 

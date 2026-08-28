@@ -13,6 +13,71 @@ allowed-tools:
 
 Plans N tickets in parallel and publishes each back to its Linear issue. The output feeds `fleet-dispatch`, which implements them; keep the fleet suite in sync.
 
+## `main` is never yours to modify
+
+One rule outranks everything else in this skill. It has no exceptions — not on any
+harness, not in any repo, not for any urgency, not "just this once to check something":
+
+**Never modify the `main` branch, and never do work in the checkout that is sitting on it.**
+
+Concretely, none of these, ever:
+
+- `git checkout main` / `git switch main` to do work, or to try something quickly
+- any commit whose branch is `main`, `--amend` included
+- `git push origin main`, or any push that fast-forwards or force-updates it
+- `git pull`, `git merge`, or `git rebase` run in the primary checkout to move local `main`
+- editing, generating, or deleting a file in the primary checkout's working tree
+- `git stash`, `git reset`, `git clean`, or an install that rewrites a lockfile there
+
+`main` advances exactly one way: **a pull request merges on the remote**, and your local
+copy learns about it with `git fetch`. `git fetch` writes only to `refs/remotes/origin/*`
+— it never moves the local `main` ref and never touches a working tree, which is why it is
+the only main-related command any fleet skill runs. **Never `git pull`.**
+
+Everything else follows from where a role writes:
+
+| Role | Where it works | What it may write |
+|---|---|---|
+| Orchestrator (`fleet-planner`, `fleet-dispatch`, `fleet-review`) | the primary checkout | nothing in it — reads only; artifacts go to the scratch dir |
+| Planning subagent (`fleet-researcher`) | the shared checkout | nothing in it — its assigned artifact file only |
+| Implementation subagent (`fleet-task`) | its own worktree or sandbox | anything inside that isolated tree, on its own branch |
+
+The user's primary checkout is their workspace, not the fleet's. A run that leaves a
+modified file, a moved branch pointer, or a dirty index behind has broken something they
+must notice and repair before they can work — and they may not notice.
+
+### Read the latest `main` without checking it out
+
+"Plan against latest `main`" does not mean switch to it. The checkout may be sitting on a
+feature branch, may be behind, may be dirty — none of which you are permitted to change.
+So fetch, then read `origin/main` by ref:
+
+```sh
+git fetch origin                       # safe: updates remote refs only
+git rev-parse origin/main              # the SHA everything in this run is grounded on
+git show origin/main:path/to/file      # file contents at latest main
+git grep -n "<pattern>" origin/main    # search latest main
+git log --oneline origin/main -20
+git diff --stat origin/main...HEAD     # how the current checkout diverges, if at all
+```
+
+Record that `origin/main` SHA once and state it in your report. Facts read from the
+working tree instead can be a colleague's uncommitted experiment, and a plan grounded on
+one is wrong in a way nobody catches until an agent is already building against it.
+
+When a task genuinely needs a real tree at `main` — a build, a test run, a tool that will
+not read from stdin — do **not** check main out. Add a throwaway detached worktree, use
+it, and remove it:
+
+```sh
+git worktree add -q --detach "$SCRATCH/main-ro" origin/main
+# ... read-only use ...
+git worktree remove "$SCRATCH/main-ro"
+```
+
+Detached means no branch is created and no branch pointer moves. Put it in the scratch
+directory, never inside the repo, and remove it when done.
+
 ## Autonomous run contract
 
 Treat the approved preflight as authorization to carry the named planning batch through
@@ -60,9 +125,11 @@ On every non-Claude host, **use Herdr for all subagents, without exception**. He
 
 Both branches preserve the same `2N + 1` topology and prompts: one shared audit, then one draft and one independent verifier per ticket.
 
-Planning agents share the current checkout read-only. There is nothing to check out, so never create branches, worktrees, commits, or PRs from this skill. The Herdr branch uses only the parent's current tab: keep the parent on the left and stack named subagent panes with equal height on the right. Never create another tab, workspace, or worktree.
+Planning agents share the current checkout read-only, and plan against the latest `origin/main` read by ref rather than against whatever the working tree happens to hold (see “`main` is never yours to modify”). Never create branches, commits, or PRs from this skill. The one worktree this skill may create is the throwaway detached read-only tree described there, in the scratch directory, removed when done — never a branch worktree, and never one inside the repo. The Herdr branch uses only the parent's current tab: keep the parent on the left and stack named subagent panes with equal height on the right. Never create another tab, workspace, or worktree.
 
-Read-only `git` and `gh` are how you establish what has actually shipped (`git log`, `gh pr list --state merged`) — Herdr has no view of version control. Planning writes to the issue tracker only.
+Read-only `git` and `gh` are how you establish what has actually shipped (`git log origin/main`, `gh pr list --state merged`) — Herdr has no view of version control. Planning writes to the issue tracker only.
+
+**Fetch once, at the top of the run, and record the SHA.** `git fetch origin` then `git rev-parse origin/main`. Pass that SHA into every subagent prompt as the ground truth they must read against, and put it in the preflight. Every agent in a planning run must be looking at the same `main`; a fleet where the audit read one commit and the verifiers read another produces disagreements that are artifacts of timing, not of the code.
 
 Invoking this skill is the user's opt-in to multi-agent orchestration. Follow the
 Autonomous run contract above: present the tickets, agent count, runtime, unattended mode,
@@ -77,8 +144,8 @@ A preflight fits in one message:
 ```text
 Batch: <tickets, or "creating 1 issue from your description">
 Agents: 2N+1 = <k> (<harness>/<model>, unattended, Herdr panes in this tab | Workflow)
-Tracker writes: create issue(s) if needed; in-progress at draft start; body=PRD at publish; planned state/label at done; revert on failure
-No branches, commits, or worktrees — planning is read-only on the checkout.
+Tracker writes: create issue(s) if needed; In Progress at draft start and held there; body=PRD at publish; ready-for-agent label on GitHub at done; revert on failure
+No branches, commits, or PRs, and nothing written in the checkout — planning is read-only, grounded on `origin/main` at <sha>.
 ```
 
 ## Keep the tracker in step with the planning run
@@ -98,9 +165,19 @@ ToolSearch "select:mcp__linear-server__get_issue,mcp__linear-server__save_issue,
 | Moment | State |
 |---|---|
 | Its draft agent starts | `In Progress` (Linear) / add `in-progress` label (GitHub) |
-| PRD published and verified | `Todo` (Linear) / swap `in-progress` → `ready-for-agent` (GitHub) — planned, ready for `fleet-dispatch` |
+| PRD published and verified | **stays `In Progress`** (Linear) / swap `in-progress` → `ready-for-agent` (GitHub) — planned, ready for `fleet-dispatch` |
 | Publish failed | leave the state alone, comment what failed |
 | Ticket turns out already shipped | leave the state alone, flag it to the user |
+
+**A planned ticket does not go back to `Todo`.** Planning is work, and a ticket someone
+has just written a verified PRD for is not waiting to be started — it is underway. On
+Linear it goes to `In Progress` when its draft agent starts and **stays there** through
+publication and on into the `fleet-dispatch` run, which moves it to `In Review` when its
+PR is up. Bouncing it back to `Todo` at publish makes the board claim nobody is working on
+something two agents just spent an hour on.
+
+GitHub issues have no workflow states, so the labels carry it instead: `in-progress` while
+drafting, swapped to `ready-for-agent` at publish so `fleet-dispatch` can find it.
 
 `In Progress` → `Todo` reads as a step backwards, and it is meant to: the ticket is briefly being worked on by a planner, then returns to a resting state that now means *ready to implement* rather than *ready to plan*. If the team's convention differs, follow the discoverable convention. Ask only when it cannot be resolved and the choice would materially alter the workflow.
 
@@ -172,11 +249,15 @@ const TICKETS = args.tickets          // [{ id, scope }]
 const CONTEXT = args.context          // staleness + ownership findings from step 1
 const TEMPLATE = args.template        // the to-prd template body
 const STATES = args.states            // resolved team state names, e.g. { drafting: 'In Progress', planned: 'Todo' }
+const BASE = args.baseSha             // `git rev-parse origin/main`, read ONCE before the run
 
 phase('Ground truth')
 const audit = await agent(
   `Audit <subsystem> and return shared ground truth for ${TICKETS.length} planning agents.
-   Read <the files that every ticket touches>. Report what EXISTS today, with the file you
+   Read <the files that every ticket touches> at ${BASE} — read by ref
+   (`git show ${BASE}:<path>`, `git grep -n <pat> ${BASE}`), never by checking anything out
+   and never from the working tree, which may be on another branch or dirty.
+   Report what EXISTS today, with the file you
    read it from. No speculation, no proposals. ${CONTEXT}`,
   { label: 'audit', phase: 'Ground truth', model: 'fable', schema: AUDIT_SCHEMA },
 )
@@ -191,7 +272,9 @@ const results = await pipeline(
         Fetch ${t.id}, RECORD its current state, then save_issue state:"${STATES.drafting}"
         so the tracker shows planning is underway. Return the recorded original state.
      1. Its description is a valuable but POSSIBLY STALE input, not truth.
-     2. Verify every load-bearing claim against the code as it stands today.
+     2. Verify every load-bearing claim against the code at ${BASE} (latest origin/main),
+        read by ref only. Never checkout, commit, or write anything in the checkout.
+        Cite ${BASE} for every code claim you make.
         Shared ground truth: <audit>${auditText}</audit>  ${CONTEXT}
         A claim you did not verify must not appear as fact.
      3. Write the PRD following this template exactly: ${TEMPLATE}
@@ -216,7 +299,9 @@ const results = await pipeline(
         description (and the title if the draft flagged it inaccurate). Do NOT touch
         assignee, labels, priority, or parent.
      5. Re-fetch to confirm the write landed; report published:false if it did not.
-     6. Only if step 5 confirmed the description landed, save_issue state:"${STATES.planned}"
+     6. Only if step 5 confirmed the description landed, hold the ticket at
+        "${STATES.drafting}" (In Progress) — do NOT move it back to Todo; planning is work
+        and fleet-dispatch takes it from here. On GitHub, swap the label to ready-for-agent
         — planned and ready to implement. If publishing failed, restore the original state
         recorded in the draft stage instead. If the ticket turns out ALREADY SHIPPED, leave
         the state untouched and flag it; a human decides whether that is Done.
@@ -314,6 +399,7 @@ Parent pane ID: <explicit-parent-pane-id>
 Artifact path: <absolute-json-path>
 Expected schema (full JSON schema, not only its name): <schema>
 Run report: <absolute-append-only-report-path>
+Base SHA: <origin/main SHA for this run — read code at this ref only; never checkout, never write in the checkout>
 Inputs: <absolute paths plus shared context>
 Task: <the complete matching audit, draft, or verify prompt above>
 

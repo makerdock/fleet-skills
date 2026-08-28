@@ -7,6 +7,35 @@ description: Complete one code-grounded audit, PRD draft, or adversarial verific
 
 Complete exactly one planning stage in the parent's current checkout. You are one member of a `fleet-planner` run, not an independent orchestrator. Deliver one structured artifact, hand it to the explicit parent pane, remain available until the parent confirms it parsed the complete artifact, then close your own pane through Herdr.
 
+## `main` is never yours to modify, and the checkout is not yours to write
+
+You share the parent's checkout with the parent and every sibling. It is read-only to you,
+without exception:
+
+- never `git checkout` / `git switch` anything, `main` above all
+- never commit, amend, push, merge, rebase, stash, reset, or clean
+- never edit, generate, or delete a repository file
+- never `git pull`
+
+You may write exactly two things: your assigned artifact/report file, and the
+issue-tracker fields your launch contract explicitly authorized.
+
+**Ground every fact on the latest `main`, not on the working tree.** The checkout may be
+on a feature branch, behind, or dirty with someone's uncommitted experiment, and you are
+not permitted to change any of that. Fetch once, then read `origin/main` by ref:
+
+```sh
+git fetch origin                       # safe: updates remote refs only
+git rev-parse origin/main              # record this SHA; report it with your findings
+git show origin/main:path/to/file
+git grep -n "<pattern>" origin/main
+git log --oneline origin/main -20
+```
+
+Report the `origin/main` SHA you read in your artifact. A claim verified against a working
+tree that no longer matches `main` is a claim the parent will publish as fact and an
+implementation agent will then find to be false.
+
 ## Require the launch contract
 
 The initial prompt must include all of these values:
@@ -36,7 +65,9 @@ herdr agent get <parent-pane-id>
 
 Use Herdr for all coordination. Do not invoke `Workflow`, `Task`, a native `spawn_agent` or subagent API, a background-agent tool, or a directly launched helper agent. Do not create, move, split, or close any pane except your own final self-close. Do not create a tab, workspace, branch, or worktree.
 
-The checkout is shared with the parent and siblings. Treat it as read-only: use `git`, `gh`, repository search, and code inspection to establish facts, but do not edit repository files, commit, push, or open a PR. Write only the assigned temporary artifact/report files and the explicitly authorized issue-tracker fields.
+The checkout is shared with the parent and siblings, and is read-only to you as set out above: use `git`, `gh`, repository search, and code inspection to establish facts against `origin/main`, but do not edit repository files, commit, push, or open a PR. Write only the assigned temporary artifact/report files and the explicitly authorized issue-tracker fields.
+
+If your launch prompt names an `origin/main` SHA, read against that SHA and no other — the parent chose it so every sibling reports on the same tree. If it does not, `git fetch origin && git rev-parse origin/main` yourself and report which SHA you used.
 
 ## Execute the assigned stage
 

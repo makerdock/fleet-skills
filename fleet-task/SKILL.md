@@ -15,6 +15,42 @@ You are implementing **one** ticket to completion in a worktree that already exi
 
 Your launch prompt gives you: the ticket ID, any available Linear/GitHub issue URL, a brief file, the orchestrator's pane id, and a report file. Read the brief first; it overrides anything here that conflicts. If an identifier or URL is absent, treat it as unavailable; never invent one.
 
+## `main` is never yours to modify
+
+One rule outranks everything else here, on every harness, with no exceptions:
+
+**Never modify the `main` branch, and never work outside your own worktree or sandbox.**
+
+You were given an isolated tree on your own branch precisely so that you can move fast
+inside it. Inside it, edit and commit freely. Outside it, none of the following, ever:
+
+- `git checkout main` / `git switch main`, in your tree or any other
+- any commit whose branch is `main`, `--amend` included
+- `git push origin main`, or any push that fast-forwards or force-updates it
+- `git pull`, `git merge origin/main`, or a rebase you decided to run on your own
+- editing a file in the orchestrator's primary checkout, or in a sibling's worktree
+
+`main` advances one way only: your PR merges on the remote, and that is the
+**orchestrator's** call, not yours. You open the PR and stop.
+
+To see what is on latest `main` — a helper you suspect exists, an interface you must match
+— fetch and read it by ref. Never check it out:
+
+```sh
+git fetch origin                       # safe: updates remote refs only
+git show origin/main:path/to/file
+git grep -n "<pattern>" origin/main
+git log --oneline origin/main -20
+```
+
+**Never `git pull`.** `git fetch` writes only to `refs/remotes/origin/*`; `pull` moves a
+local branch and touches your working tree.
+
+If your branch has fallen behind `main` and you believe you need to rebase, say so to the
+orchestrator and wait. Rebasing is a landing decision: it is scheduled against the other
+agents' branches, and doing it unilaterally is how a wave that was conflict-free stops
+being one.
+
 ## herdr owns everything except version control
 
 All coordination — messaging the orchestrator, notifications, finding your own pane (`herdr pane current --current`) — goes through `herdr`. Never `tmux`, never a hand-rolled equivalent. Run `herdr <group> --help` instead of guessing flags.
@@ -73,6 +109,30 @@ Implement only your ticket. If you find a bug outside it, note it in the PR body
 
 Never touch another worktree, branch, or pane. If you need something from a sibling — a decision, a shared surface, a merge order — message the **orchestrator**, not them.
 
+### Your `Touches` list is a contract, not a guess
+
+Your ticket carries a `## Touches` section listing the surfaces it may write and how —
+`owns`, `additive`, or `reads` — and your brief repeats it. The orchestrator scheduled your
+ticket into its wave by intersecting that list against every sibling's. Going outside it
+does not just widen your diff; it can create a collision with a ticket in a **later** wave
+that was scheduled on the promise you would not.
+
+So: keep the diff inside the list. When the work genuinely requires a surface the list does
+not cover, do the work and then **say so explicitly** — name the file and whether you
+owned, appended to, or only read it — in the PR body and in your durable report, under a
+line the orchestrator cannot miss:
+
+```
+Touches deviation: src/tools/registry.ts — appended one entry (not in my Touches list)
+```
+
+That line is what lets the orchestrator re-check the next wave before it dispatches. A
+silent deviation is discovered at merge time, in the wave that breaks.
+
+If your brief says an earlier wave already landed something — a registry, a schema, a
+type — use it. Do not build a second one because you did not find it where you expected;
+read the merge commit the brief names, then ask the orchestrator if it still is not there.
+
 ## 4. Verify for real
 
 - Run lint.
@@ -121,6 +181,7 @@ State names are per-team; run `list_issue_statuses` once (Linear) or `gh label l
 - **PR open** → set the ticket to `In Review` (or the `in-review` label) and comment the PR URL plus the one-line test result.
 - **Blocked or you cannot finish** → set it back to `Todo` (or restore the original labels) and comment the actual blocker. Do not leave it sitting in `In Progress` with nobody working on it.
 - **Never set `Done`.** Merging is the orchestrator's call, and the ticket is only done when something is on main.
+- **Set `In Review` as soon as the PR is open**, before you write your report — that ordering matters. If you crash between pushing and reporting, the tracker has still recorded that the work is ready. The orchestrator re-checks and sets it at verification either way, so a duplicate write is harmless and a missing one is not.
 
 Change only `state` — `save_issue` leaves omitted fields alone, and the description is not yours to touch. Then re-fetch with `get_issue` and confirm the state actually changed; report the update as failed if it did not, rather than assuming the call worked.
 
