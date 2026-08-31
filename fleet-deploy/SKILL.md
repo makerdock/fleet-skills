@@ -115,6 +115,9 @@ Two additions specific to this skill, both of which must appear in the preflight
 
 Do not poll subagents for progress. The push path (§5) is a watcher process, not the agent
 itself, but from your side it behaves identically: you yield until something wakes you.
+That includes shell loops: no `for`/`while` + `sleep` polling for result files or markers.
+A loop holds your turn until it finishes, so pushes queue behind it; end your turn instead
+and let the watcher wake you.
 
 ## Two systems, one boundary
 
@@ -406,6 +409,9 @@ your own tab to `[deploy 0/<total>] <batch name>`.
 **Never poll.** Do not loop over `herdr agent list`, `pane read`, or the sandbox API to
 discover whether work advanced. The watcher blocks server-side on `wait-output` and pushes
 into your pane when something happens; that is the whole design, and it costs no tokens.
+A hand-rolled shell loop (`for`/`while` + `sleep` + file or pane check) is polling too,
+and it is worse: it occupies your turn, so any push queued during the loop is delivered
+only after the loop ends. End your turn and wait for the wake-up.
 
 Understand precisely what the push is, because it is not what `fleet-dispatch` does: the
 sandboxed agent **cannot reach you**. It prints a marker to its own terminal. The watcher

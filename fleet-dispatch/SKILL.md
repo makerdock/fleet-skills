@@ -120,6 +120,12 @@ advanced. On a pushed message, read the durable report and perform one-shot veri
 of the reported state. Use a bounded wait only to confirm an immediate transition you just
 caused, such as launch or prompt delivery; never use waits as progress monitoring.
 
+Never hand-roll a wait loop either: no `for`/`while` + `sleep` shell loop that polls for
+result files, pane text, or agent status, no matter how bounded. A shell loop holds your
+turn until it finishes, so every message an agent pushes during it queues behind the loop
+and is delivered late — the loop delays the very handoff it is waiting for. When you have
+nothing useful to do, end your turn and let the agent's message wake you.
+
 ## herdr owns the fleet
 
 Every workspace, worktree, pane, agent, message, wait and notification goes through `herdr` — never a raw `tmux` command, never a hand-rolled `git worktree add`, never a polling loop you wrote yourself. herdr is the thing that knows which pane an agent lives in and what state it is in; going around it produces worktrees it cannot see and panes it cannot address.

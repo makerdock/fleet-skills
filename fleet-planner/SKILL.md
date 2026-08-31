@@ -102,6 +102,13 @@ verification. Use a bounded wait only to confirm an immediate transition you jus
 such as launch, prompt delivery, acknowledgement, or pane closure; never use waits as
 progress monitoring.
 
+Never hand-roll a wait loop either: no `for`/`while` + `sleep` shell loop that polls for
+`*.result.json`, `*.draft.json`, pane text, or child status, no matter how bounded. A
+shell loop holds your turn until it finishes, so every `HANDOFF_READY` a child pushes
+during it queues behind the loop and is delivered late — the loop delays the very handoff
+it is waiting for. When you have nothing useful to do, end your turn and let the child's
+message wake you.
+
 ## Tooling
 
 Resolve three things the moment this skill is invoked, from the environment — never by asking the user, and never by probing mid-run:
@@ -419,7 +426,10 @@ Run the same topology as the Workflow branch:
 
 Use `herdr agent prompt <name> "<initial-prompt>"` to submit work atomically. Then rely
 on each child appending the durable report and pushing `HANDOFF_READY` or `BLOCKED` to the
-explicit parent pane. Do not poll for progress. For one-shot confirmation of an immediate
+explicit parent pane. Do not poll for progress — and never substitute a shell loop
+(`for`/`while` + `sleep` checking for the artifact) for waiting: it holds your turn, so
+the children's pushed messages queue behind it until the loop times out. For one-shot
+confirmation of an immediate
 transition you initiated (prompt delivery, pane closure), prefer
 `herdr pane wait-output <pane> --regex "<expected text>" --timeout <ms>`; use
 `herdr agent wait <name> --until <status> --timeout <ms>` only when the thing you need is
