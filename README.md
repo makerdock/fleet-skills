@@ -24,15 +24,21 @@ This holds on every harness — Claude Code, OpenCode, Herdr panes, Daytona sand
 | [fleet-dispatch](./fleet-dispatch/SKILL.md) | Slice a plan into issues with `to-issues`, derive a blocks/collides dependency graph, schedule it into conflict-free waves, and run each wave in parallel — one agent per herdr worktree, each producing its own PR. |
 | [fleet-task](./fleet-task/SKILL.md) | One implementation subagent: a single ticket end to end in a dedicated worktree, delivered as one PR. |
 | [fleet-review](./fleet-review/SKILL.md) | Review every PR a fleet run produced in one pass, including cross-PR checks (merge order, ownership boundaries, duplication). |
+| [install-fleet](./install-fleet/SKILL.md) | Install every fleet skill into each harness present on this machine and reconcile herdr's agent-state integrations. Doubles as a drift doctor. |
 
 ## Installation
 
-`~/.claude/skills/fleet-*` are symlinks into this repo, so editing here updates Claude Code immediately. OpenCode does not follow symlinks in its skills directory — install real copies there and re-sync after edits:
-
 ```sh
-for s in fleet-dispatch fleet-planner fleet-researcher fleet-review fleet-task; do
-  ln -sfn ~/Documents/code/fleet-skills/$s ~/.claude/skills/$s
-  rm -rf ~/.config/opencode/skills/$s
-  cp -R ~/Documents/code/fleet-skills/$s ~/.config/opencode/skills/$s
-done
+./install-fleet/scripts/fleet-install.sh          # doctor: what's drifted, changes nothing
+./install-fleet/scripts/fleet-install.sh --apply  # install everywhere
 ```
+
+`install-fleet` detects which harnesses are actually on this machine, installs every
+`fleet-*` skill into each one, and reconciles herdr's per-harness agent-state
+integrations. It symlinks into the live checkout where the host follows symlinks, and
+keeps real copies in sync where it does not (OpenCode). Re-run the doctor after editing a
+skill; it exits non-zero on drift, so it works in CI or a pre-commit hook.
+
+The skill list is discovered by glob, never hardcoded. The previous version of this
+section was a hand-maintained `for` loop naming five skills, which is how `fleet-deploy`
+came to be missing from `~/.claude/skills` after it was added on 2026-08-29.
