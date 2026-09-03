@@ -99,6 +99,9 @@ Read the repo's `AGENTS.md` / `CLAUDE.md` and any structure docs for folders you
 
 Run the test suite **before** changing anything and record what already fails.
 
+Run it with what the worktree already has. If the suite cannot start without an install,
+that is your baseline result — record "not runnable locally" and move on; §4 says why.
+
 Do not fix unrelated pre-existing failures. They are not yours, they make your PR unreviewable, and they may already be fixed on a branch you cannot see. Note them in the PR body instead.
 
 ## 3. Respect the ownership boundaries
@@ -135,12 +138,49 @@ read the merge commit the brief names, then ask the orchestrator if it still is 
 
 ## 4. Verify for real
 
+Run everything the worktree can already run:
+
 - Run lint.
 - Run the test suites for every package you touched.
 - Run typecheck separately. It catches things tests cannot: a duplicate object key passes at runtime because the last key wins, and fails `tsc`.
 - Paste the actual output summary into the PR body.
 
 If something fails, say so plainly. A PR claiming green tests that are not green is worse than no PR.
+
+### Never install packages to make a check runnable
+
+Your worktree is a fresh checkout, so `node_modules` and friends may not be there. **Do not
+run `npm install`, `pnpm install`, `bundle install`, `pip install`, or any other dependency
+install to get lint, typecheck, or a build to execute.** The install is slow, it can rewrite
+a lockfile that then lands in your diff, and the tree it produces is not the tree CI builds
+— so a green result from it proves less than it appears to.
+
+When a check cannot run without one, do not run it locally. Open the PR and read the
+answer from CI, which installs from the lockfile in a clean environment and is the
+authority anyway:
+
+```
+gh pr checks <n> --watch
+gh run view <run-id> --log-failed    # only the failing job's log
+```
+
+Say exactly which checks you ran locally and which you deferred to CI. "Typecheck deferred
+to CI — no node_modules in the worktree" is a good line in a PR body. Silently skipping a
+check, or claiming one you never ran, is not.
+
+If CI comes back red on your change, fix it and push to the same branch. A red PR you
+opened and abandoned is a blocked ticket, not a delivered one — report it as `BLOCKED`
+per §7 if you cannot get it green.
+
+### No visual QA
+
+Do not open a browser, take screenshots, or click through the UI to check your work. Not
+with `browse`, not with `gstack`, not with the Chrome tools. It is slow, it needs a running
+dev server you should not be starting, and what it proves is not reproducible by a
+reviewer. Your evidence is lint, types, tests, and CI.
+
+If the ticket genuinely cannot be verified any other way — a purely visual change with no
+test surface — say so in the PR body and let the human look. Do not do it yourself.
 
 ## 5. Deliver one PR
 

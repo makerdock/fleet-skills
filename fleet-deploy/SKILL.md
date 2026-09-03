@@ -149,6 +149,22 @@ breaks piped stdin):
 printf '%s' "$SECRET" | ~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cat > ~/.fleet-env'
 ```
 
+**These helpers live outside this repo, so check for them before you provision anything.**
+`~/.fleet/` is machine-local and `install-fleet` does not create it, which means a machine
+that has the skill can still be missing everything the skill runs. Every path this skill
+names must exist before the first `daytona create` — a sandbox provisioned against a
+missing launcher is a sandbox you are paying for and cannot reach:
+
+```sh
+for f in sbx-launcher.sh env-keychain.sh watch-sandbox.sh; do
+  [ -x "$HOME/.fleet/$f" ] || echo "MISSING ~/.fleet/$f"
+done
+```
+
+If anything is missing, stop and tell the user which files and what they do. Do not
+reconstruct them from memory and do not fall back to `daytona ssh`/`exec` — the three rules
+above are why the launcher exists.
+
 The CLI is also a version behind the API and prints a `Version mismatch` warning on every
 call. Harmless, but filter it before parsing anything.
 
@@ -181,6 +197,13 @@ compensate with a ruleset on `main` requiring PRs.
 
 Verified against **herdr 0.8.0** and **daytona CLI v0.204.0**. Re-verify with
 `herdr <group>` and `daytona <cmd> --help` if versions differ.
+
+**Every line in this block was executed before it was written down, and that is the bar for
+changing it.** A third-party CLI's `--help` tells you what its author intended, not what the
+binary does: the two `daytona` rules above were each written from the help text first, and
+each was wrong. When you amend this reference, run the command and paste from the real
+result. If you cannot run it — no credentials, no sandbox, wrong machine — write it with a
+leading `# UNVERIFIED:` comment rather than silently promoting a guess to documentation.
 
 ```sh
 # --- sandbox lifecycle (CLI) ---
@@ -362,6 +385,22 @@ herdr pane run <pane> "daytona ssh fleet-<TICKET>"          # 1. connect
 herdr pane run <pane> ". ~/.fleet-env && cd ~/work/repo && opencode"   # 2. start agent
 herdr pane send-keys <pane> enter
 ```
+
+Starting the CLI is not assigning the work. The first prompt you submit into that agent
+must name the skill, exactly as `fleet-dispatch` §7 requires:
+
+```
+Assignment: <TICKET> — <short name>. Ticket: <URL, or 'unavailable'>.
+Use the fleet-task skill for <TICKET>. Brief: ~/work/brief.md.
+Artifact: ~/work/artifacts/<TICKET>.json. Nonce: <nonce>.
+Work autonomously; do not ask questions.
+```
+
+You tar `fleet-task` and `fleet-researcher` into the sandbox in §2 precisely so this line
+resolves. Shipping the skill and then never telling the agent to use it buys nothing — and
+on `opencode` it will not fire on its own, so the reference is what loads it. Add no setup
+or verification steps beyond this: `fleet-task` §4 owns them, and forbids the dependency
+install you would otherwise be tempted to prepend.
 
 Then make it a real herdr agent — without this it is invisible:
 

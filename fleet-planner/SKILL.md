@@ -239,6 +239,29 @@ tab id.
 
 ### Claude Code: use Workflow
 
+### Bound the audit before you launch it
+
+The audit is one agent reading for everybody else, which makes it the one place where an
+open-ended prompt is expensive rather than merely slow. An agent told to "read the files
+every ticket touches" will read all of them end to end, and a planning agent that spends
+its whole context reading returns nothing at all — the run dies on a stall watchdog after
+burning the tokens, and no draft agent ever starts.
+
+So the audit prompt you write must carry a budget, always:
+
+- **Name the files.** An explicit list of at most six paths, chosen in step 1, not a
+  description of a category of file for the agent to resolve.
+- **Cap whole-file reads.** Over roughly 500 lines, `git grep -n` for the symbol and read
+  only that range. Changelogs, generated files, and lockfiles are grepped, never read.
+- **Give it an exit.** Say what to do when the budget runs out: return the partial artifact
+  with an `openQuestions` entry. A partial audit the draft wave can start from beats a
+  complete one that never arrives.
+- **Do not re-derive what you already know.** Anything step 1 established goes into
+  `CONTEXT` as a finding. Paying an agent to rediscover it is the same waste twice.
+
+If a subsystem genuinely cannot be characterised inside that budget, that is a signal to
+split the audit across two agents by area — never to lift the budget.
+
 The prompts below are written for the Linear path. On the GitHub path, swap the tracker steps for the equivalents from the tracker section: step 0 becomes `gh issue view` + record labels + `--add-label in-progress`; step 4 becomes `gh issue edit --body-file`; step 6 becomes the `in-progress` → `ready-for-agent` label swap. `TEMPLATE` is the PRD template in Appendix A; `AUDIT_SCHEMA`/`DRAFT_SCHEMA`/`PUBLISH_SCHEMA` are in Appendix B — pass them verbatim, do not re-derive them.
 
 ```js
@@ -261,9 +284,12 @@ const BASE = args.baseSha             // `git rev-parse origin/main`, read ONCE 
 phase('Ground truth')
 const audit = await agent(
   `Audit <subsystem> and return shared ground truth for ${TICKETS.length} planning agents.
-   Read <the files that every ticket touches> at ${BASE} — read by ref
-   (`git show ${BASE}:<path>`, `git grep -n <pat> ${BASE}`), never by checking anything out
-   and never from the working tree, which may be on another branch or dirty.
+   Read <an explicit list of at most 6 files that every ticket touches> at ${BASE} — read by
+   ref (`git show ${BASE}:<path>`, `git grep -n <pat> ${BASE}`), never by checking anything
+   out and never from the working tree, which may be on another branch or dirty.
+   For any file over ~500 lines, `git grep -n` for the symbols you need and read only those
+   ranges — never the whole file. If you cannot answer within that budget, return what you
+   have plus an `openQuestions` entry; do not keep reading.
    Report what EXISTS today, with the file you
    read it from. No speculation, no proposals. ${CONTEXT}`,
   { label: 'audit', phase: 'Ground truth', model: 'fable', schema: AUDIT_SCHEMA },
@@ -420,7 +446,7 @@ herdr pane close "$HERDR_PANE_ID" your final command. Never close before acknowl
 
 Run the same topology as the Workflow branch:
 
-1. **Audit wave:** launch `fp-audit`, label its pane `[running] fleet audit`, and require `audit.json` matching `AUDIT_SCHEMA`. On `HANDOFF_READY`, parse and inspect the artifact. If complete, send the exact `HANDOFF_ACK` from the launch contract and confirm the child reports `HANDOFF_CLOSING` and its pane disappears before building the draft wave. A terminal status without a valid artifact is not completion.
+1. **Audit wave:** launch `fp-audit`, label its pane `[running] fleet audit`, and require `audit.json` matching `AUDIT_SCHEMA`. Bound its inputs the same way the Workflow prompt does — name at most six files explicitly and cap whole-file reads — for the reason in "Bound the audit before you launch it". On `HANDOFF_READY`, parse and inspect the artifact. If complete, send the exact `HANDOFF_ACK` from the launch contract and confirm the child reports `HANDOFF_CLOSING` and its pane disappears before building the draft wave. A terminal status without a valid artifact is not completion.
 2. **Draft wave:** build `N` equal-height panes on the right, label them `[running] <TICKET> draft`, and launch every `fp-draft-<ticket>` in parallel. Give each the Draft PRD prompt, resolved states, shared context, template, and `audit.json`. Require `<ticket>.draft.json` matching `DRAFT_SCHEMA`, including `originalState`, `loadBearingClaims`, and the complete description. Submit every initial prompt before yielding to pushed handoffs. Validate each handoff, acknowledge it, and let that child self-close. Do not begin verification until every valid draft is received and every acknowledged draft pane has closed.
 3. **Verify and publish wave:** rebuild `N` equal-height right-side panes, label them `[running] <TICKET> verify`, and launch fresh `fp-verify-<ticket>` agents. Give each the Verify & publish prompt plus the audit and draft artifact paths. Require `<ticket>.result.json` matching `PUBLISH_SCHEMA`. The verifier, not the draft agent, publishes the description and performs the final state transition. Validate, acknowledge, and let each verifier self-close.
 

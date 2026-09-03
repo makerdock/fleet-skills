@@ -655,6 +655,14 @@ Tell each agent to keep its diff inside its `## Touches` list, and to report it 
 durable report rather than silently widening scope if it genuinely must go outside. A
 ticket that quietly touches an unlisted shared file is what breaks the *next* wave's plan.
 
+**Never put setup or verification instructions in a brief.** No "run `pnpm install` first",
+no "a fresh worktree has no `node_modules`", no test command to run, no lint invocation.
+`fleet-task` §4 already decides all of that, and it decides the opposite of what you are
+about to improvise: agents do not install dependencies to make a check runnable, they open
+the PR and read the answer from CI. A brief that orders an install overrides the skill and
+costs you a rewritten lockfile in someone's diff. Briefs carry *what this ticket is* —
+scope, ownership, landmines, definition of done. How to work is the skill's job.
+
 ## 7. Launch the wave
 
 ```
@@ -665,6 +673,20 @@ The first sentence of every prompt must repeat the Linear ticket or GitHub issue
 number shown in the Herdr label, and the next sentence must include its direct
 ticket URL when available. Do this even if the brief filename contains the
 number: the visible terminal transcript must stand on its own.
+
+**`Use the fleet-task skill for <TICKET>.` is mandatory in every launch prompt**, on every
+harness, including hosts where you doubt the skill will resolve. It is the single line that
+turns a generic coding agent into a fleet worker — scope discipline, the no-install
+verification rule, PR conventions, tracker transitions, and the report protocol all arrive
+with it. An agent launched without it will improvise all five, and you will find out at
+verification. Never drop it to shorten a prompt, and never replace it with a paraphrase of
+what the skill says.
+
+**Nothing else about *how* to work belongs in the prompt.** Assignment, ticket URL, skill,
+brief path, orchestrator pane, report file, base SHA, and "work autonomously" — that is the
+whole template. Do not append setup steps (`Run pnpm install first`), test commands, or
+verification instructions: `fleet-task` owns those and forbids some of what you would
+otherwise add.
 
 Execution agents always start as Claude Code on Opus (`--model opus`) in YOLO mode (`--dangerously-skip-permissions`), which lets them run unattended. YOLO is the standing default for every fleet agent — never ask the user whether to enable it; state it in the preflight enumeration along with all repository/external writes and move on. After approval, do not re-request permission at each phase. Planning uses Fable (`--model fable`); do not silently use a planner model for execution work.
 
