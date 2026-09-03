@@ -40,6 +40,10 @@ grep -i '^[[:space:]]*task\.model' .fleet | head -n1 | sed 's/^[^=]*=[[:space:]]
 - `model` is passed to that CLI's model flag.
 - `flags` is appended verbatim to the launch argv.
 
+A role may also declare a **fallback** recipe with `<role>.fallback.kind`,
+`<role>.fallback.model`, and `<role>.fallback.flags`. It is a second complete recipe for
+the same role, used only under the narrow conditions in *Declared fallback* below.
+
 **`flags` is where the unattended flag lives.** A `.fleet` that sets `kind` MUST also
 carry the right unattended flag for that CLI — `--dangerously-skip-permissions` for
 `claude`, `--auto` for `opencode`, that CLI's auto-approve equivalent elsewhere — or the
@@ -64,10 +68,43 @@ file in the scheme that never gets committed.
 ## Failure mode — no silent fallback
 
 If `.fleet` names a `kind` that `herdr agent`'s kind list does not have, or the launch
-with the resolved recipe fails, **STOP and tell the user which key is wrong and what the
-valid values are.** Never quietly fall back to the built-in default: a fleet that
-silently runs on a different engine than the repo asked for is the exact failure this
-file exists to prevent, and silent fallback also defeats the whole point of pinning.
+with the resolved recipe fails and the role declares no fallback, **STOP and tell the
+user which key is wrong and what the valid values are.** Never quietly fall back to the
+built-in default: a fleet that silently runs on a different engine than the repo asked
+for is the exact failure this file exists to prevent, and silent fallback also defeats
+the whole point of pinning.
+
+## Declared fallback
+
+`<role>.fallback.*` is the one sanctioned way for a role to change engine mid-run, and it
+is not a contradiction of the rule above: the fallback is *pinned in the same file*, so
+the user has already seen and approved it. The prohibition is on switching to an engine
+nobody declared — not on honouring a second choice the repo wrote down.
+
+Take the fallback only when the primary recipe cannot run:
+
+- the primary CLI or model refuses to start (unrecognized flag, unknown model id, the TUI
+  dies immediately), or
+- the primary provider is unusable for this run — out of credits, rate-limited, expired
+  or revoked key, provider outage.
+
+Never take it because the primary produced **bad work**. A weak diff, a failed test, a
+misread ticket — those are judgment calls for a human, and silently re-running the ticket
+on a different model buries the signal that the pinned model is the wrong choice. Retry
+or escalate to the user instead.
+
+Announce every switch, loudly, in the run's own transcript and in the report the
+orchestrator gives the user:
+
+```
+Agent recipe: task = opencode / zai-coding-plan/glm-5.3-flash --auto   (from .fleet)
+  !! primary unavailable (provider returned: out of credits)
+  -> fell back to claude / opus --dangerously-skip-permissions   (from .fleet task.fallback.*)
+```
+
+A fallback that is taken but not reported is a silent fallback, and is forbidden by the
+section above. If the fallback ALSO fails, stop — do not walk to the built-in default.
+One declared fallback per role; there is no chain.
 
 ## Visibility
 
@@ -96,11 +133,20 @@ planner.model = fable
 planner.flags = --dangerously-skip-permissions
 
 task.kind  = opencode
-task.model = zai-coding-plan/glm-5.3
+task.model = zai-coding-plan/glm-5.3-flash
 task.flags = --auto
+
+# If the Z.AI plan is out of credits or the TUI will not boot, fall back to Opus
+# rather than stalling the wave. Taken only on unavailability, never on bad output.
+task.fallback.kind  = claude
+task.fallback.model = opus
+task.fallback.flags = --dangerously-skip-permissions
 ```
 
 On this repo, with no `.fleet.local` and no instruction override, a dispatch launches
-execution agents as `opencode -m zai-coding-plan/glm-5.3 --auto`, and a planning run
-launches its subagents as `claude --model fable --dangerously-skip-permissions`. A role
-with no key of its own and no `default.*` simply uses the built-in default.
+execution agents as `opencode -m zai-coding-plan/glm-5.3-flash --auto`, and a planning run
+launches its subagents as `claude --model fable --dangerously-skip-permissions`. If the
+Z.AI plan is out of credits that day, the wave launches as
+`claude --model opus --dangerously-skip-permissions` instead and says so; if GLM merely
+writes a poor diff, it does not. A role with no key of its own and no `default.*` simply
+uses the built-in default.

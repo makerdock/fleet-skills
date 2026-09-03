@@ -117,11 +117,19 @@ target repo's `.fleet` for the `task` role (`default.*` as its fallback) per
 `../docs/SPEC_fleet-project-config.md` — the resolution order and the no-silent-fallback
 rule live there, and a `.fleet` naming an unknown `kind` stops the run rather than
 degrading to the built-in default. The preflight carries one line per role with its
-provenance, next to the unattended-agent statement:
+provenance, next to the unattended-agent statement, and names the declared fallback when
+the role pins one:
 
 ```
-Agent recipe: task = opencode / zai-coding-plan/glm-5.3 --auto   (from .fleet)
+Agent recipe: task = opencode / zai-coding-plan/glm-5.3-flash --auto   (from .fleet)
+              fallback = claude / opus --dangerously-skip-permissions   (task.fallback.*)
 ```
+
+If a `task.fallback.*` recipe exists, take it only when the primary cannot RUN — the CLI
+or model refuses to start, or the provider is out of credits, rate-limited, or down — and
+never because the primary produced weak work; that is a human's call, not a silent
+re-roll on another model. Announce the switch and its cause in the wave's progress
+report. If the fallback fails too, stop; there is no chain to the built-in default.
 
 The user must be able to see, before approving, which engine is about to run.
 
