@@ -142,13 +142,38 @@ read the merge commit the brief names, then ask the orchestrator if it still is 
 
 If something fails, say so plainly. A PR claiming green tests that are not green is worse than no PR.
 
+On a turborepo, a green exit code is not a green run. The durable signal is turbo's `Tasks: N successful, M total` summary line — judge that line, never the bare exit code. Three ways a turbo run lies to you:
+
+- **A `--filter` that matches no package exits 0.** `turbo run test --filter=@capacitr/mobile --force` printed `No package found with name '@capacitr/mobile' in workspace` and exited 0 — the worker who checked only `$?` reported a green test gate that had run zero tests. Confirm the package name against the workspace (`npx turbo ls`, or the `name` field in the package's own package.json) rather than guessing a scope.
+- **Batched tasks race each other.** `turbo run test typecheck build --filter=web` runs them concurrently, and `next build` rewrites `.next/types/**` while `tsc` is reading it — you get a typecheck failure that is not in your code. One task per invocation.
+- **A pipe swallows the status.** `npx turbo run test --force | tail -20` reports the pipe's exit status, which is `tail`'s — a failed run prints exit 0. Never pipe a turbo or test run into `tail`/`head` when you intend to read its exit status; redirect to a file, capture `$?`, then grep the file.
+
+```sh
+# --force, because a cached "FULL TURBO" pass proves nothing about your code
+npx turbo run test --filter=<pkg> --force > turbo-test.log 2>&1
+echo "exit=$?"                 # necessary, never sufficient
+grep "Tasks:" turbo-test.log   # the line that proves the run happened
+```
+
+If the repo's root `test`/`typecheck` script is guarded by something that fails independently of the code — on capacitr-app both are `pnpm env:check && turbo run <task>`, and `env:check` fails on clean `main` — run the underlying turbo task directly, the way CI does, and record the broken guard in the PR body as an inherited failure rather than fixing it as a drive-by.
+
 ## 5. Deliver one PR
 
 Commit on the branch already checked out. Do not create another branch. Then:
 
+```sh
+gh pr create -R <owner>/<repo> --base <base> --head <owner>:<branch> \
+  --title "<title>" --body-file <file>
 ```
-gh pr create --base <base>
+
+Resolve the repo's true owner first — `gh repo view --json nameWithOwner` — and use that value in both `-R` and `--head`. Always qualify the head. A remote URL that still names a pre-rename owner bites exactly here: on capacitr-app the remote points at `smehrjerdian/capacitr-app` while the real repo is `Capacitr-Inc/capacitr-app`. GitHub redirects the pushes, so `git push` works fine — but `gh pr create` reads the remote's owner literally, sends the head as `smehrjerdian:<branch>`, and the API rejects it with:
+
 ```
+GraphQL: Head sha can't be blank, Base sha can't be blank, Head repository can't be blank,
+No commits between Capacitr-Inc:main and smehrjerdian:<branch>, Head ref must be a branch
+```
+
+That message reads like "your branch has no commits" — it is not. The branch is pushed and the commits are there. `-R` alone does not fix it: `-R` sets the base repo, and gh still derives the head from the remote's literal owner. The owner-qualified `--head` is the part that fixes it. Before blaming your push, confirm it landed: `gh api repos/<owner>/<repo>/branches/<branch>`.
 
 Title: `<type>(<scope>): <what> (<TICKET>)`
 
