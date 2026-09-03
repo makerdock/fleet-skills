@@ -36,10 +36,11 @@ A repo the fleet operates on can pin its own agent recipe in a `.fleet` file at 
 | `review.*` | fleet-review agents |
 | `deploy.*` | fleet-deploy agents |
 | `default.*` | fallback for any role not given its own keys |
+| `<role>.fallback.*` | a second recipe for that role, taken only when the primary cannot run |
 
 `kind` is a `herdr agent --kind` value, `model` is passed to that CLI's model flag, and `flags` is appended verbatim to the launch argv — which is where the unattended flag lives: a `.fleet` that sets `kind` must also carry the right unattended flag for that CLI, or the fleet hangs on a permission prompt nobody is watching.
 
-Resolution, highest wins: an explicit instruction in the invocation → `.fleet.local` (personal, gitignored) → `.fleet` `<role>.*` → `.fleet` `default.*` → the built-in mirror-the-orchestrator default. `.fleet` itself is committed, so a team shares one recipe. If `.fleet` names a `kind` herdr does not have, the orchestrator stops and says which key is wrong — it never silently falls back to a different engine.
+Resolution, highest wins: an explicit instruction in the invocation → `.fleet.local` (personal, gitignored) → `.fleet` `<role>.*` → `.fleet` `default.*` → the built-in mirror-the-orchestrator default. `.fleet` itself is committed, so a team shares one recipe. If `.fleet` names a `kind` herdr does not have, the orchestrator stops and says which key is wrong — it never silently falls back to a different engine. A role may declare its own `<role>.fallback.*` recipe, which is not a silent fallback because the repo pinned it: it is taken only when the primary cannot run — the CLI will not start, or the provider is out of credits, rate-limited, or down — never because the primary produced weak work, and every switch is announced.
 
 ```
 # .fleet — fleet agent recipe for this repo
@@ -50,8 +51,13 @@ planner.model = fable
 planner.flags = --dangerously-skip-permissions
 
 task.kind  = opencode
-task.model = zai-coding-plan/glm-5.3
+task.model = zai-coding-plan/glm-5.3-flash
 task.flags = --auto
+
+# Taken only if the Z.AI plan is unavailable, never because the output was weak.
+task.fallback.kind  = claude
+task.fallback.model = opus
+task.fallback.flags = --dangerously-skip-permissions
 ```
 
 Full grammar, resolution order, failure modes, and worked examples: [docs/SPEC_fleet-project-config.md](./docs/SPEC_fleet-project-config.md).
