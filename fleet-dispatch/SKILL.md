@@ -114,7 +114,7 @@ once per step.
 
 Resolve the execution agents' recipe before that preflight, and echo it in it. Read the
 target repo's `.fleet` for the `task` role (`default.*` as its fallback) per
-`docs/SPEC_fleet-project-config.md` — the resolution order and the no-silent-fallback
+`../docs/SPEC_fleet-project-config.md` — the resolution order and the no-silent-fallback
 rule live there, and a `.fleet` naming an unknown `kind` stops the run rather than
 degrading to the built-in default. The preflight carries one line per role with its
 provenance, next to the unattended-agent statement:
