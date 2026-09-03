@@ -112,6 +112,27 @@ needs a credential, requires a material product decision, or is otherwise subjec
 new explicit-approval rule. Batch related approval needs together instead of interrupting
 once per step.
 
+Resolve the execution agents' recipe before that preflight, and echo it in it. Read the
+target repo's `.fleet` for the `task` role (`default.*` as its fallback) per
+`../docs/SPEC_fleet-project-config.md` — the resolution order and the no-silent-fallback
+rule live there, and a `.fleet` naming an unknown `kind` stops the run rather than
+degrading to the built-in default. The preflight carries one line per role with its
+provenance, next to the unattended-agent statement, and names the declared fallback when
+the role pins one:
+
+```
+Agent recipe: task = opencode / zai-coding-plan/glm-5.3-flash --auto   (from .fleet)
+              fallback = claude / opus --dangerously-skip-permissions   (task.fallback.*)
+```
+
+If a `task.fallback.*` recipe exists, take it only when the primary cannot RUN — the CLI
+or model refuses to start, or the provider is out of credits, rate-limited, or down — and
+never because the primary produced weak work; that is a human's call, not a silent
+re-roll on another model. Announce the switch and its cause in the wave's progress
+report. If the fallback fails too, stop; there is no chain to the built-in default.
+
+The user must be able to see, before approving, which engine is about to run.
+
 Do not poll subagents for progress. Every `fleet-task` reports completion or a blocker by
 writing the durable report and pushing a message to the orchestrator pane, so after launch,
 yield or do other useful orchestration work until an agent reports back. Do not repeatedly
@@ -206,7 +227,8 @@ herdr tab rename <tab> "[running] <TICKET> short name"
 
 ```sh
 # Launch the fleet harness in a worktree's root pane (pane run = types the command AND presses Enter).
-# Mirror the orchestrating session's harness and model; on Claude Code that is Opus in YOLO mode:
+# The command is the recipe resolved from the target repo's .fleet (role `task`); with no .fleet, it
+# mirrors the orchestrating session's harness and model — on Claude Code that is Opus in YOLO mode:
 herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"<prompt>\""
 # OpenCode orchestrator: opencode -m <provider/model> --auto   (verified TUI flags)
 
@@ -666,7 +688,11 @@ scope, ownership, landmines, definition of done. How to work is the skill's job.
 ## 7. Launch the wave
 
 ```
-herdr pane run <pane> "claude --model opus --dangerously-skip-permissions \"Assignment: <TICKET> — <short name>. Ticket: <Linear/GitHub URL, or 'unavailable'>. Use the fleet-task skill for <TICKET>. Brief: <abs path>. Orchestrator pane: <your pane>. Report file: <abs path>. Work autonomously; do not ask me questions.\""
+# <launch-cmd> is the recipe resolved in the preflight — from the target repo's .fleet (role `task`),
+# or the built-in default when no .fleet pins one:
+#   .fleet pins task.* → e.g. opencode -m zai-coding-plan/glm-5.3 --auto
+#   no .fleet          → claude --model opus --dangerously-skip-permissions   (built-in default)
+herdr pane run <pane> "<launch-cmd> \"Assignment: <TICKET> — <short name>. Ticket: <Linear/GitHub URL, or 'unavailable'>. Use the fleet-task skill for <TICKET>. Brief: <abs path>. Orchestrator pane: <your pane>. Report file: <abs path>. Work autonomously; do not ask me questions.\""
 ```
 
 The first sentence of every prompt must repeat the Linear ticket or GitHub issue
@@ -688,7 +714,7 @@ whole template. Do not append setup steps (`Run pnpm install first`), test comma
 verification instructions: `fleet-task` owns those and forbids some of what you would
 otherwise add.
 
-Execution agents always start as Claude Code on Opus (`--model opus`) in YOLO mode (`--dangerously-skip-permissions`), which lets them run unattended. YOLO is the standing default for every fleet agent — never ask the user whether to enable it; state it in the preflight enumeration along with all repository/external writes and move on. After approval, do not re-request permission at each phase. Planning uses Fable (`--model fable`); do not silently use a planner model for execution work.
+Execution agents start as Claude Code on Opus (`--model opus`) in YOLO mode (`--dangerously-skip-permissions`), which lets them run unattended — that is the built-in default, unless the repo's `.fleet` (or an explicit instruction in the invocation) says otherwise. A `.fleet` `task.*` recipe replaces the CLI, model, and flags wholesale, and its `flags` are what carry the unattended mode. YOLO is the standing default for every fleet agent — never ask the user whether to enable it; state it in the preflight enumeration along with all repository/external writes and move on. After approval, do not re-request permission at each phase. Planning uses Fable (`--model fable`) by default — a `.fleet` `planner.*` recipe overrides it; do not silently use a planner model for execution work.
 
 Your own pane id is `herdr pane current --current`. Pass it; the agent cannot guess it.
 

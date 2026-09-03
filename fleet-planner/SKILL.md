@@ -114,7 +114,7 @@ message wake you.
 Resolve three things the moment this skill is invoked, from the environment — never by asking the user, and never by probing mid-run:
 
 1. **Transport.** Claude Code with the `Workflow` tool → the Workflow branch in §3. Any other host → the Herdr branch in §3; if `HERDR_ENV` is not `1`, stop and tell the user the planning fleet must be started from a Herdr-managed pane.
-2. **Agent recipe.** The fleet mirrors the orchestrating session: same harness, same model. Use this table instead of discovering flags by trial and error:
+2. **Agent recipe.** Read the target repo's `.fleet` first: if it pins `planner.*` (or `default.*`), that recipe is what launches — `../docs/SPEC_fleet-project-config.md` defines the format, the resolution order, and the no-silent-fallback rule. Only when neither `.fleet` nor an instruction in the invocation names one does the fleet mirror the orchestrating session: same harness, same model. Use this table instead of discovering flags by trial and error:
 
    | Orchestrator | Herdr launch | Model flag | Unattended flag |
    |---|---|---|---|
@@ -122,7 +122,7 @@ Resolve three things the moment this skill is invoked, from the environment — 
    | OpenCode | `--kind opencode` | `-m <provider/model>` (the session's own model, e.g. `kimi-for-coding/k3`) | ensure permissions cannot block: `--auto` where the installed version accepts it, or `permission: {"*":"allow"}` in `opencode.json` before launch |
    | anything else | `--kind <kind>` from `herdr agent`'s kind list | that CLI's model flag | that CLI's auto-approve flag |
 
-   On Claude Code, Fable is the planning model and Opus is reserved for the execution fleet; elsewhere the fleet uses whatever model the orchestrator is running. One `<cli> --help` is allowed to confirm a flag for a kind not in the table; re-probing a kind the table already covers is wasted time.
+   On Claude Code, Fable is the planning model and Opus is reserved for the execution fleet — by default, unless `.fleet` pins a different `planner.model`; elsewhere the fleet uses whatever model the orchestrator is running, again unless `.fleet` says otherwise. One `<cli> --help` is allowed to confirm a flag for a kind not in the table; re-probing a kind the table already covers is wasted time.
 
 3. **Tracker.** Linear MCP tools available → the Linear path below. Otherwise `gh repo view` succeeding → the GitHub path below. The tracker decides how tickets are fetched, how state is displayed, and where PRDs publish — resolve it before scoping, so no agent has to discover it mid-run.
 
@@ -142,7 +142,7 @@ Invoking this skill is the user's opt-in to multi-agent orchestration. Follow th
 Autonomous run contract above: present the tickets, agent count, runtime, unattended mode,
 and tracker mutations in one preflight, obtain the required approval once, then run the
 approved batch without phase-by-phase permission prompts. Fleet agents always run
-unattended with the recipe table's auto-approve flag; that is the standing default for
+unattended with the resolved recipe's auto-approve flag; that is the standing default for
 every fleet agent — name it in the preflight, as `fleet-dispatch` does, but never ask the
 user whether to enable it.
 
@@ -151,6 +151,7 @@ A preflight fits in one message:
 ```text
 Batch: <tickets, or "creating 1 issue from your description">
 Agents: 2N+1 = <k> (<harness>/<model>, unattended, Herdr panes in this tab | Workflow)
+Agent recipe: planner = <kind> / <model> <flags>   (from .fleet | .fleet.local | built-in default)
 Tracker writes: create issue(s) if needed; In Progress at draft start and held there; body=PRD at publish; ready-for-agent label on GitHub at done; revert on failure
 No branches, commits, or PRs, and nothing written in the checkout — planning is read-only, grounded on `origin/main` at <sha>.
 ```
@@ -345,6 +346,8 @@ const results = await pipeline(
 return { perTicket: results.filter(Boolean) }
 ```
 
+Every `model: 'fable'` in the workflow above is the built-in default. If Tooling step 2 resolved a `.fleet` `planner.model`, substitute that value in all three `agent()` calls — the option takes the same string you would pass that harness's model flag.
+
 Give each stage a schema so results come back structured. Have the draft stage return `loadBearingClaims` explicitly — that is the attack surface the verifier works from, and naming it is what makes the second stage more than a rubber stamp.
 
 ### Every other host: use Herdr
@@ -400,15 +403,19 @@ For a wave of `K` agents:
    handoff, and `[blocked] <label>` when it reports `BLOCKED`, so the right-hand stack
    reads as a status board.
 
-4. Start a uniquely named agent in each named pane, using the resolved recipe from the Tooling table:
+4. Start a uniquely named agent in each named pane, using the recipe resolved in Tooling step 2 — `.fleet`'s `planner.*` when the repo pins one, the table otherwise:
 
    ```sh
-   # Claude Code orchestrator:
+   # Claude Code orchestrator, no .fleet (built-in default):
    herdr agent start <unique-name> --kind claude --pane <pane> -- \
      --model fable --dangerously-skip-permissions
    # OpenCode orchestrator (verified: the TUI accepts both flags):
    herdr agent start <unique-name> --kind opencode --pane <pane> -- \
      -m <provider/model> --auto
+   # .fleet pins planner.* — build the argv from the pinned keys instead, e.g. for
+   # planner.kind=opencode, planner.model=zai-coding-plan/glm-5.3, planner.flags=--auto:
+   herdr agent start <unique-name> --kind opencode --pane <pane> -- \
+     -m zai-coding-plan/glm-5.3 --auto
    ```
 
    Confirm the TUI actually booted (`herdr agent get <name>` shows the agent, not an errored shell) before prompting; an unrecognized flag kills the process silently.
