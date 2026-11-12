@@ -13,7 +13,7 @@ Canonical home for the fleet orchestration agent skills. Each skill is a folder 
 - All writes happen in an isolated tree: a git worktree on its own branch (`fleet-task`) or a cloud sandbox (`fleet-deploy`), delivered as a PR.
 - `main` advances exactly one way: a PR merges on the remote.
 
-This holds on every harness — Claude Code, OpenCode, Herdr panes, Daytona sandboxes.
+This holds on every harness — Claude Code, OpenCode, Herdr panes, Devin Cloud sessions.
 
 ## Skills
 

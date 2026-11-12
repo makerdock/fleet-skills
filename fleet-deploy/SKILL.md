@@ -1,7 +1,7 @@
 ---
 name: fleet-deploy
 description: |
-  Orchestrate several independent tickets in parallel, one unattended agent per Daytona cloud sandbox, each producing its own PR. The Daytona-primed fork of fleet-dispatch: sandboxes instead of git worktrees, SSH-in-a-pane instead of a local shell, pushed agent state instead of herdr's autodetect, and a mandatory teardown that verifies nothing is left billing. Use when the user wants a batch of tickets implemented in cloud sandboxes, says "deploy the fleet", or asks for fleet work that must not touch the local checkout.
+  Orchestrate several independent tickets in parallel, one unattended Devin Cloud session per ticket, each producing its own PR. The cloud fork of fleet-dispatch: a `devin --cloud` session on its own VM instead of a git worktree, a self-contained pasted prompt instead of a brief file, a watcher relaying a stdout marker instead of the agent calling herdr, and a macOS VM (`/platform macos` before the first message) for iOS work. Use when the user wants a batch of tickets implemented by cloud agents, says "deploy the fleet", or asks for fleet work that must not touch the local checkout.
 allowed-tools:
   - Bash
   - Read
@@ -11,17 +11,17 @@ allowed-tools:
 
 # Fleet deploy
 
-You are the orchestrator. You do not implement the tickets — you scope them, provision one
-Daytona sandbox per ticket, attach each to a herdr pane, verify what comes back, and land it.
+You are the orchestrator. You do not implement the tickets — you scope them, start one
+Devin Cloud session per ticket from a herdr pane, verify what comes back, and land it.
 
 This is `fleet-dispatch` with the execution substrate swapped. **Read that skill for
-anything not contradicted here** — ownership boundaries, brief writing, verification,
-merge order, and tracker discipline are unchanged. This file covers only what differs, and
-where it differs it wins.
+anything not contradicted here** — slicing, waves, the root branch, ownership boundaries,
+verification, merge order, tracker discipline, and preapproved runs are unchanged. This
+file covers only what differs, and where it differs it wins.
 
-The companion skill each spawned agent runs is `fleet-task` (implementation) or
-`fleet-researcher` (planning). Both must be shipped into the sandbox; neither is there by
-default.
+Each session is prompted from [`../fleet-dispatch/devin-prompts.md`](../fleet-dispatch/devin-prompts.md):
+one task shape per ticket, wrapped in the fleet envelope, with the Devin Cloud reporting
+block. The session cannot read your disk, so that prompt is the whole assignment.
 
 ## `main` is never yours to modify
 
@@ -88,30 +88,41 @@ git worktree remove "$SCRATCH/main-ro"
 Detached means no branch is created and no branch pointer moves. Put it in the scratch
 directory, never inside the repo, and remove it when done.
 
+
 ## What actually changes
 
 | | fleet-dispatch | fleet-deploy |
 |---|---|---|
-| Isolation | `herdr worktree create` | Daytona sandbox, one per ticket |
-| Where code lives | local worktree path | `~/work/repo` inside the sandbox |
-| Agent state | herdr autodetect | **pushed** via `herdr pane report-agent` |
+| Isolation | `herdr worktree create` | one Devin Cloud session (its own VM) per ticket |
+| Where code lives | local worktree path | Devin's clone on the VM — you never see its filesystem |
+| What you launch | the `task` recipe in the worktree's pane | `devin --cloud` in a split pane of your own tab |
+| The assignment | a brief file the agent reads | **one self-contained pasted prompt** |
 | Agent → orchestrator | agent calls `herdr agent prompt` | **watcher process** relays a stdout marker |
-| Blast radius | your machine | disposable VM with a repo-scoped PAT |
-| Cleanup risk | stale worktrees | **sandboxes that keep billing** |
+| OS | your machine | Linux by default; **macOS only if you pick it before the first message** |
+| Cleanup risk | stale worktrees | **sessions that outlive the pane** |
+
+No sandbox to provision, no secrets to ship, no SSH: Devin clones the repo and opens the
+PR through the account's own GitHub integration. That is the point of this substrate — if
+you find yourself writing provisioning steps, stop.
 
 ## Autonomous run contract
 
-Identical to `fleet-dispatch`: the approved preflight authorizes the whole batch through
-provisioning, orchestration, tracker transitions, verification, landing, and cleanup. Do
-not gate between phases.
+Identical to `fleet-dispatch`, including **§Preapproved runs**: when the user explicitly
+preapproved the run in the invocation, post the preflight as a notice and proceed without
+waiting. Otherwise the approved preflight authorizes the whole batch through launch,
+orchestration, tracker transitions, verification, landing, and cleanup. Do not gate
+between phases.
 
-Two additions specific to this skill, both of which must appear in the preflight:
+Three additions specific to this skill, all of which must appear in the preflight:
 
-- **Cost.** Enumerate the sandbox spend: `<N> sandboxes × <hours> × $0.332/hr` at 4 vCPU /
-  8 GiB. A six-ticket batch running 90 minutes is about **$3**. Say the number.
-- **Teardown is part of the run, not a courtesy.** A crashed orchestrator leaves VMs
-  billing indefinitely. You may not report a run complete until you have re-listed
-  sandboxes and seen the batch gone.
+- **Session count and platform.** `<N> Devin Cloud sessions: <a> Linux, <b> macOS`, with
+  the tickets that get macOS named. Do not quote a price you have not read from the
+  account's usage page; say "billed to the Devin account" and leave it there.
+- **Sessions outlive panes.** A cloud session keeps running on its VM after the terminal
+  closes. Closing a pane is not teardown, and the report lists every session by URL.
+- **The recipe line.** `Agent recipe: deploy = devin --cloud [--model <m>]`, with its
+  provenance (`.fleet` `deploy.*`, or built-in default). The built-in default passes no
+  `--model` and takes the account's default.
 
 Do not poll subagents for progress. The push path (§5) is a watcher process, not the agent
 itself, but from your side it behaves identically: you yield until something wakes you.
@@ -121,431 +132,317 @@ and let the watcher wake you.
 
 ## Two systems, one boundary
 
-**Daytona owns compute. herdr owns the pane. git/`gh` own version control.**
+**Devin owns the session and its VM. herdr owns the pane. git/`gh` own version control.**
 
-Route every sandbox lifecycle action through the `daytona` CLI, every pane and agent-state
-action through `herdr`, and everything else through `git`/`gh`. Do not use `daytona` to
-manage panes or `herdr` to manage sandboxes.
+Start, steer, and resume sessions through the `devin` CLI running in a herdr pane; do pane
+and agent-state work through `herdr`; read everything about the result through `git`/`gh`.
+You never reach into the VM to move the work along.
 
-Three rules about the `daytona` CLI, all established by testing, all of which will cost you
-an hour if you assume otherwise:
-
-- **Use the CLI for lifecycle, the REST API for queries.** `daytona list` prints
-  human-formatted text, not JSON. Anything you must parse — sandbox ids, state, the
-  teardown check — goes through the API.
-- **`daytona ssh NAME` accepts exactly one argument.** It cannot run a one-shot command.
-  `daytona ssh NAME 'echo hi'` fails with `accepts 1 arg(s), received 2`. Its only use is
-  attaching an interactive session to a herdr pane.
-- **`daytona exec` swallows stdin.** A piped heredoc arrives as **0 bytes**, and it drops
-  stdout lines too. Since every provisioning step here pipes something — secrets, a tar of
-  skills, a brief — `daytona exec` is unusable for this skill.
-
-So all scripted work goes through **`~/.fleet/sbx-launcher.sh`**, which mints a short-lived
-SSH token from the API and execs raw `ssh` (PTY only when interactive, because forcing one
-breaks piped stdin):
+Check the prerequisites before launching anything:
 
 ```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET>                          # interactive
-printf '%s' "$SECRET" | ~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cat > ~/.fleet-env'
+devin auth status                       # must print "Logged in"
+devin --help | grep -A1 -- '--cloud'    # the flag exists on this build
+[ -x "$HOME/.fleet/watch-sandbox.sh" ] || echo "MISSING ~/.fleet/watch-sandbox.sh"
 ```
 
-**These helpers live outside this repo, so check for them before you provision anything.**
-`~/.fleet/` is machine-local and `install-fleet` does not create it, which means a machine
-that has the skill can still be missing everything the skill runs. Every path this skill
-names must exist before the first `daytona create` — a sandbox provisioned against a
-missing launcher is a sandbox you are paying for and cannot reach:
-
-```sh
-for f in sbx-launcher.sh env-keychain.sh watch-sandbox.sh; do
-  [ -x "$HOME/.fleet/$f" ] || echo "MISSING ~/.fleet/$f"
-done
-```
-
-If anything is missing, stop and tell the user which files and what they do. Do not
-reconstruct them from memory and do not fall back to `daytona ssh`/`exec` — the three rules
-above are why the launcher exists.
-
-The CLI is also a version behind the API and prints a `Version mismatch` warning on every
-call. Harmless, but filter it before parsing anything.
-
-## Credentials
-
-Never read a per-repo `.env`. Credentials are central:
-
-```sh
-eval "$(~/.fleet/env-keychain.sh)"     # preferred — Keychain-backed, no plaintext at rest
-set -a; . ~/.fleet/env; set +a         # fallback — mode 600
-```
-
-This provides `DAYTONA_API_KEY`, `DEEPSEEK_API_KEY`, `SUBAGENT_GITHUB_PAT`.
-`daytona login --api-key "$DAYTONA_API_KEY"` runs once per machine and writes a profile.
-
-**Secrets go into a sandbox over stdin, never argv and never `daytona create -e`.** Argv is
-visible in the sandbox's own process list, and `-e` values are readable back through the
-API for the sandbox's lifetime.
-
-**Never snapshot a sandbox that has had secrets written to it.** The credentials persist
-into every child sandbox, and the snapshot may outlive your ability to delete it. Snapshots
-are out of scope for this skill entirely — see the plan doc.
-
-The PAT is fine-grained and repo-scoped: Contents RW, Pull requests RW, Metadata R. It
-deliberately lacks Workflows, so **any ticket touching `.github/workflows/` will fail to
-push** — say so in that ticket's brief. It also cannot enforce branch-scoped pushes;
-compensate with a ruleset on `main` requiring PRs.
+`~/.fleet/` is machine-local and `install-fleet` does not create it. If the watcher is
+missing, stop and tell the user — do not reconstruct it from memory, and do not replace it
+with a polling loop. If `devin auth status` is not logged in, ask the user to run
+`devin auth login`; that is a credential, and it is theirs to supply.
 
 ## Command reference
 
-Verified against **herdr 0.8.0** and **daytona CLI v0.204.0**. Re-verify with
-`herdr <group>` and `daytona <cmd> --help` if versions differ.
+Written against **devin 3000.12.43**. The `herdr` lines are carried over from the earlier
+sandbox version of this skill, where they were executed on herdr 0.8.0; re-check them with
+`herdr <group> --help` if your version differs.
 
-**Every line in this block was executed before it was written down, and that is the bar for
-changing it.** A third-party CLI's `--help` tells you what its author intended, not what the
-binary does: the two `daytona` rules above were each written from the help text first, and
-each was wrong. When you amend this reference, run the command and paste from the real
-result. If you cannot run it — no credentials, no sandbox, wrong machine — write it with a
-leading `# UNVERIFIED:` comment rather than silently promoting a guess to documentation.
+**The bar for this block is that a line was executed before it was written down.** A CLI's
+`--help` and its docs tell you what the author intended, not what the binary does. The
+flags below were read from `devin --help` on this machine; the in-session slash commands
+were read from <https://docs.devin.ai/cli/cloud.md> and **have not been run by this skill's
+author**, so they carry `# UNVERIFIED`. The first time you run one, read the pane, and
+replace the note with what actually happened.
 
 ```sh
-# --- sandbox lifecycle (CLI) ---
-daytona create --name fleet-<TICKET> --snapshot daytona-large \
-  --auto-stop 15 --auto-delete 180 --ttl 240 -l fleet=<batch> -l ticket=<TICKET>
-daytona delete fleet-<TICKET>
+# --- session lifecycle (devin CLI; flags verified from --help) ---
+devin --cloud                               # interactive cloud REPL — the only form this skill launches
+devin --cloud --model <model>               # same, pinning the model (from .fleet deploy.model)
+devin --cloud -r <session-id-or-url>        # reattach to a session whose pane died
+devin auth status
 
-# --- interactive attach, for the herdr pane only (single arg) ---
-daytona ssh fleet-<TICKET>
-
-# --- everything scripted: launcher, NOT `daytona ssh`/`exec` (see above) ---
-~/.fleet/sbx-launcher.sh fleet-<TICKET> '<cmd>'
-printf '%s' "$X" | ~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cat > ~/file'
+# --- inside the REPL, BEFORE the first message ---
+# UNVERIFIED (docs only): /platform chooses the OS; it exists only when the org offers more than one
+/platform macos
+# UNVERIFIED (docs only): /repo chooses the repositories to clone
+/repo
+# UNVERIFIED (docs only): /rename <new title> renames the session
+/rename <TICKET> <short name>
 
 # --- pane + agent state (herdr) ---
 herdr pane split --current --direction right --no-focus
 herdr pane rename <pane> "[queued] <TICKET> short name"
 herdr pane run <pane> "<text>"                  # types text AND Enter
 herdr pane send-keys <pane> enter               # REQUIRED after pane run into a TUI
-herdr pane report-agent <pane> --source fleet-sbx --agent <kind> --state working|idle|blocked|unknown
-herdr pane release-agent <pane> --source fleet-sbx --agent <kind>
-herdr agent rename <pane> "sbx-<TICKET>"
-herdr pane wait-output <pane> --regex "<pattern>" --source recent-unwrapped --timeout <ms>
+herdr pane read <pane> --source recent-unwrapped --lines 80
+herdr agent prompt <pane> "<text>"              # atomic submit — needs herdr to have detected the agent
+herdr pane report-agent <pane> --source fleet-sbx --agent devin --state working|idle|blocked|unknown
+herdr pane report-metadata <pane> --source fleet --token fleet_parent=$HERDR_PANE_ID --token fleet_role=task
 herdr pane close <pane>
 ```
 
-### Five things that will bite you
+Not in the reference on purpose: `devin --cloud -p` and `--prompt-file`. Both send the
+first message immediately, and the OS and repositories can only be chosen **before** the
+first message. One launch path — bare REPL, setup commands, then paste — works for every
+ticket, so use it for every ticket.
 
-Every one of these was hit in testing. They are not hypothetical.
+### Six things that will bite you
 
-1. **herdr's autodetect does not fire over SSH.** A fully rendered agent TUI running
-   through `daytona ssh` stays `agent: None, status: unknown` forever. You must call
-   `herdr pane report-agent` or the pane is invisible to `herdr agent list` and to every
-   monitoring call in this skill. This is load-bearing, not decorative.
+1. **The platform is fixed by the first message.** Send the prompt on a Linux session and
+   there is no switching it to macOS; you start a new session and the first one is waste.
+   `/platform macos` goes first, and you read the pane to confirm it took (§4).
 
-2. **`herdr agent prompt` does not work on a sandbox pane.** It returns
-   `agent_not_ready: … is no longer the pane foreground process`, because herdr checks the
-   reported agent against the pane's real foreground process — which is `ssh`. Drive
-   sandbox agents with `herdr pane run` + `herdr pane send-keys <pane> enter`. Reserve
-   `agent prompt` for the *orchestrator's own* pane, which is where the watcher pushes.
+2. **The prompt you paste is in the scrollback.** `wait-output` matches existing output
+   before it waits, so a prompt containing the assembled handoff marker fires the watcher
+   the instant it is pasted. The prompt describes the marker in words and gives the nonce on
+   its own line; the two are never adjacent. `devin-prompts.md` has the exact wording.
 
-3. **Bracketed paste eats the Enter.** `pane run` sends text and Enter together, but a TUI
-   in bracketed-paste mode absorbs the newline — the text lands in the composer and sits
-   there looking submitted. **Always** follow with an explicit `pane send-keys <pane> enter`.
+3. **Devin may rehearse the marker.** A plan line like "then I will print …" matches too.
+   The prompt forbids it, and a `HANDOFF_READY` push is still only a claim: check
+   `gh pr list --head <branch>` before believing it. No PR means a premature fire — mint a
+   **new** nonce, send it to the session, and restart the watcher on it.
 
-4. **Launching the agent as the SSH command wedges the pane.** `daytona ssh X 'exec opencode'`
-   never paints, and ctrl-c will not recover it; the pane has to be destroyed. Connect the
-   shell first, then start the agent inside it. Two `pane run` calls, always.
+4. **A cloud session can ask to use your machine.** A session opened with `devin --cloud`
+   may request to run commands or edit files locally, and the CLI connects your machine
+   when it does. That is the user's primary checkout. The prompt tells the agent never to
+   ask; if a pane shows such a request anyway, **deny it**, and never launch with
+   `--permission-mode dangerous` — on this substrate that flag is how a cloud agent gets
+   write access to the checkout this skill exists to protect.
 
-5. **`wait-output` matches existing scrollback before it waits.** A marker left over from
-   an earlier run in the same pane fires instantly and reports a handoff that never
-   happened. Every run gets a unique nonce, minted by you, matched by the watcher.
+5. **Bracketed paste eats the Enter.** `pane run` sends text and Enter together, but a TUI
+   in bracketed-paste mode absorbs the newline — the text sits in the composer looking
+   submitted. Always follow with `pane send-keys <pane> enter`, then read the pane.
+
+6. **A dead pane is not a dead session.** If the pane or the CLI dies, the work continues
+   on the VM. Reattach with `devin --cloud -r <session>` in a fresh pane and restart the
+   watcher with the **same** nonce; do not start a second session for the ticket.
 
 ## The tracker must reflect reality, continuously
 
 Unchanged from `fleet-dispatch` — same states, same table, same rules: record the original
-state before changing it, move to `In Progress` only after the agent is *confirmed*
-running, change only `state` and `assignee`, never move to `Done` off an agent's claim,
+state before changing it, move to `In Progress` only after the session is *confirmed*
+working, change only `state` and `assignee`, never move to `Done` off an agent's claim,
 and re-fetch to verify every write.
 
-## 0. Before provisioning anything
+## 0. Before launching anything
 
-Do everything `fleet-dispatch` §0 says — confirm the tickets are current, pick the base
-deliberately, map the collisions, write the ownership table.
+Do everything `fleet-dispatch` §0–§3 says — slice, build the graph, plan the waves, create
+the run's root branch `fleet/<batch-slug>`, confirm the tickets are current.
 
-Then three checks specific to this substrate:
+Then decide, per ticket, **which OS it needs**. macOS when the work or its verification
+needs Apple's toolchain:
 
-```sh
-eval "$(~/.fleet/env-keychain.sh)"
-daytona list                                    # auth works?
-curl -sS -H "Authorization: Bearer $DAYTONA_API_KEY" https://app.daytona.io/api/sandbox
-```
+- a native iOS/macOS target — Swift, SwiftUI, an `.xcodeproj`/`.xcworkspace`
+- a React Native or Expo ticket that touches `ios/`, a native module, pods, or signing
+- any ticket whose definition of done includes a build or a run in the iOS Simulator
 
-- **Nothing should already be running.** A leftover sandbox from a previous run is money
-  burning. Deal with it before adding more.
-- **Check the memory budget.** Tier 1 caps total memory at **10 GiB** — that is *one*
-  4 vCPU / 8 GiB agent. A batch of six needs 48 GiB, which requires Tier 2. If
-  `daytona create` returns `Total memory limit exceeded`, that is what happened; stop and
-  tell the user rather than silently shrinking the fleet.
-- **Seed the SSH host key once**, or an unattended pane hangs forever on a trust prompt:
-  ```sh
-  ssh-keyscan -t ed25519 ssh.app.daytona.io >> ~/.ssh/known_hosts
-  ```
+Everything else — JS-only changes in a mobile repo included — runs on the default Linux
+VM, which starts faster. Write the choice next to each ticket in the preflight. Do not put
+an iOS ticket on Linux because macOS was unavailable; that ticket waits (§4).
 
 ## 1. Declare ownership boundaries
 
-Unchanged from `fleet-dispatch` §1. Sandboxes isolate the *filesystem*, not the *design*:
-two agents can still redefine the same interface incompatibly, and their PRs will still
-conflict. Name one owner per shared surface and one first lander.
+Unchanged from `fleet-dispatch` §4. Separate VMs isolate the *filesystem*, not the
+*design*: two agents can still redefine the same interface incompatibly, and their PRs will
+still conflict. Name one owner per shared surface and one first lander.
 
-## 2. Provision the sandboxes
+## 2. Nothing to provision
 
-One sandbox per ticket. **Always set all three guards** — they are the only thing standing
-between a crashed orchestrator and a weekend of billing:
+There is no step here, and that is deliberate. No worktree, no sandbox, no secrets, no
+skill tarball. The branch is created by the agent on its VM, cut from `origin/<root>`, as
+the prompt instructs. Go to §3.
 
-```sh
-daytona create --name fleet-<TICKET> --snapshot daytona-large \
-  --auto-stop 15 --auto-delete 180 --ttl 240 \
-  -l fleet=<batch> -l ticket=<TICKET>
-```
+## 3. Write the prompts
 
-The labels are not decoration — they are how teardown (§8) finds every sandbox in the
-batch, including ones you lost track of.
+One prompt per ticket, saved to `$SCRATCH/prompts/<TICKET>.md` — never inside a repo.
 
-Then provision each, in this order. Secrets last-ish, and never before anything that could
-snapshot:
+Build each from [`../fleet-dispatch/devin-prompts.md`](../fleet-dispatch/devin-prompts.md):
+pick the task shape, fill every bracket, wrap it in the fleet envelope, and close with the
+**Devin Cloud** reporting block. Because nothing on your disk is visible to the VM:
 
-```sh
-# 1. agent CLI
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'npm i -g opencode-ai'
+- **Everything is inline.** The ticket's acceptance criteria, the ownership table, the
+  `## Touches` list, the landmines, what earlier waves landed and in which commit. A path
+  to a brief on your machine is a dead reference.
+- **Verification commands stay in.** Unlike a local brief, a cloud prompt names the real
+  build/test/typecheck commands from the repo's `AGENTS.md` or CI config. The VM has a full
+  environment; a session with no command to run stops at "should work".
+- **The base branch is the root branch.** `Base branch: fleet/<batch-slug>`; the PR goes
+  into it, never into `main`. Ask for `gh pr view --json baseRefName` in the final message.
+- **`fleet-task`'s rules ride along only where they still apply.** The agent has no herdr,
+  no report file, and no worktree, so do not tell it to "use the fleet-task skill" unless
+  the repo itself carries that skill on the base branch. The envelope already states scope,
+  ownership, one PR, and the base branch — the parts of `fleet-task` that matter here.
+- **On macOS, the simulator is allowed.** `fleet-task`'s ban on visual QA protects the
+  user's local machine. A macOS session has its own Simulator; say so, and ask for a
+  screenshot or recording in the PR when the ticket changes a screen.
+- **The nonce.** Mint one per ticket (`openssl rand -hex 4`), put it on its own
+  `Nonce:` line, and never next to the marker words (bite #2).
 
-# 2. skills — ship both; neither exists in the sandbox by default
-tar czf - fleet-task fleet-researcher \
-  | ~/.fleet/sbx-launcher.sh fleet-<TICKET> 'mkdir -p ~/.claude/skills && tar xzf - -C ~/.claude/skills'
-
-# 3. secrets — stdin only
-printf '%s\n' "export GITHUB_TOKEN='$SUBAGENT_GITHUB_PAT'" \
-              "export DEEPSEEK_API_KEY='$DEEPSEEK_API_KEY'" \
-  | ~/.fleet/sbx-launcher.sh fleet-<TICKET> 'umask 077; cat > ~/.fleet-env
-      for f in ~/.bashrc ~/.zshrc; do grep -q fleet-env $f 2>/dev/null || echo "[ -f ~/.fleet-env ] && . ~/.fleet-env" >> $f; done'
-
-# 4. repo + branch, cut from origin/main
-~/.fleet/sbx-launcher.sh fleet-<TICKET> '. ~/.fleet-env; mkdir -p ~/work/artifacts; cd ~/work
-  git clone -q https://x-access-token:$GITHUB_TOKEN@github.com/<owner>/<repo>.git repo
-  cd repo && git remote set-url origin https://github.com/<owner>/<repo>.git
-  git checkout -b <branch> origin/main'
-```
-
-**Reset the remote URL after cloning.** Otherwise the PAT is written into `.git/config`
-and every later `git remote -v` — including in the agent's own transcript — leaks it.
-
-Verify each sandbox before launching: right branch, right base SHA, egress alive.
+Before launching, grep your own prompt — this must print nothing:
 
 ```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cd ~/work/repo && git branch --show-current && git rev-parse --short HEAD
-  curl -sS -o /dev/null -w "github=%{http_code}\n" -m 10 https://api.github.com'
+grep -nE '@@FLEET (HANDOFF_READY|BLOCKED) [0-9a-f]{8}' "$SCRATCH/prompts/<TICKET>.md"
 ```
-
-Egress is worth checking explicitly: a sandbox with dead networking looks identical to a
-healthy one until the agent has been failing silently for ten minutes.
-
-## 3. Write the briefs
-
-Follow `fleet-dispatch` §3 — shared `_common.md` plus one per ticket, in the local
-scratchpad, never inside a repo.
-
-Briefs live **locally**; ship each one into its sandbox outside the repo tree so a
-YOLO-mode agent cannot commit it:
-
-```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cat > ~/work/brief.md' < <local-brief-path>
-```
-
-Every brief additionally carries these sandbox-specific instructions, which the agent
-cannot infer:
-
-- The repo is at `~/work/repo`; artifacts go to `~/work/artifacts/<TICKET>.json`; the
-  brief is at `~/work/brief.md`. Nothing outside `~/work/repo` may be committed.
-- **You have no herdr.** Do not call `herdr` — it is not installed and never will be.
-  Report by printing markers to stdout, exactly:
-  - `@@FLEET STATE=working <nonce>@@` when you begin
-  - `@@FLEET BLOCKED <nonce>@@` if you cannot proceed
-  - `@@FLEET HANDOFF_READY <nonce>@@` when the PR is open and the artifact is written
-- The nonce for this run is `<nonce>` — echo it back verbatim in every marker.
-- **Never put data in a marker.** Paths and results go in the artifact file; the marker is
-  a signal only.
-- The `.github/workflows/` caveat, if the ticket goes anywhere near CI.
 
 ## 4. Launch
 
-Two `pane run` calls per agent. Never one.
+Same order for every ticket. Each step is read back from the pane before the next.
 
 ```sh
 herdr pane split --current --direction right --no-focus     # -> result.pane.pane_id
 herdr pane rename <pane> "[queued] <TICKET> short name"
 
-herdr pane run <pane> "daytona ssh fleet-<TICKET>"          # 1. connect
-# then, once the remote prompt appears:
-herdr pane run <pane> ". ~/.fleet-env && cd ~/work/repo && opencode"   # 2. start agent
+# 1. start the cloud REPL — bare. No prompt, no -p, no --prompt-file.
+herdr pane run <pane> "devin --cloud"                       # add --model <m> if .fleet pins one
+herdr pane read <pane> --source recent-unwrapped --lines 40 # wait until the composer is up
+
+# 2. macOS tickets ONLY — before anything else is typed into the session
+herdr pane run <pane> "/platform macos"
 herdr pane send-keys <pane> enter
+herdr pane read <pane> --source recent-unwrapped --lines 40 # must show macOS as the platform
+
+# 3. paste the full prompt
+herdr agent prompt <pane> "$(cat "$SCRATCH/prompts/<TICKET>.md")"
+
+# 4. stamp the parent (fleet-dispatch §7): the pane sits in your tab, but it is a task agent
+herdr pane report-metadata <pane> --source fleet \
+  --token fleet_parent=$HERDR_PANE_ID --token fleet_role=task
 ```
 
-Starting the CLI is not assigning the work. The first prompt you submit into that agent
-must name the skill, exactly as `fleet-dispatch` §7 requires:
+**Step 2 is the one that cannot be redone.** After `/platform macos`, read the pane:
 
-```
-Assignment: <TICKET> — <short name>. Ticket: <URL, or 'unavailable'>.
-Use the fleet-task skill for <TICKET>. Brief: ~/work/brief.md.
-Artifact: ~/work/artifacts/<TICKET>.json. Nonce: <nonce>.
-Work autonomously; do not ask questions.
-```
+- It shows macOS selected → continue.
+- It opened a picker instead of taking the argument → choose macOS with `send-keys`
+  (arrow keys, then `enter`) and read again.
+- It says the command is unknown, or offers no macOS option → the organization does not
+  offer macOS VMs to this account. **Do not send the prompt.** Close the pane, leave the
+  ticket in its original tracker state, and report it; an iOS ticket built on Linux
+  produces a PR nobody can trust.
 
-You tar `fleet-task` and `fleet-researcher` into the sandbox in §2 precisely so this line
-resolves. Shipping the skill and then never telling the agent to use it buys nothing — and
-on `opencode` it will not fire on its own, so the reference is what loads it. Add no setup
-or verification steps beyond this: `fleet-task` §4 owns them, and forbids the dependency
-install you would otherwise be tempted to prepend.
+If the REPL offers a repository choice, or does not show `<owner>/<repo>` as the session's
+repository, run `/repo` and select it the same way before step 3. Naming the repository
+and the base branch in the prompt is still required either way.
 
-Then make it a real herdr agent — without this it is invisible:
+If `herdr agent prompt` returns `agent_not_ready` (herdr has not detected the agent in
+that pane), fall back to the two-call form and declare the agent yourself:
 
 ```sh
-herdr pane report-agent <pane> --source fleet-sbx --agent opencode --state working
-herdr agent rename <pane> "sbx-<TICKET>"
+herdr pane run <pane> "$(cat "$SCRATCH/prompts/<TICKET>.md")"
+herdr pane send-keys <pane> enter
+herdr pane report-agent <pane> --source fleet-sbx --agent devin --state working
 ```
 
-Start the watcher, detached, with a freshly minted nonce — this is what replaces the
-agent's ability to message you:
+Either way, **read the pane and confirm the prompt was submitted** — text in the composer
+is not a running session. Then record the session's id or URL from the pane
+(`devin-<hex>` / `https://app.devin.ai/sessions/…`) next to the ticket. You need it to
+reattach (bite #6) and for the final report. A session you cannot name is one you cannot
+account for.
+
+Start the watcher, detached, on that ticket's nonce:
 
 ```sh
-NONCE=$(openssl rand -hex 4)
-nohup ~/.fleet/watch-sandbox.sh <pane> "$HERDR_PANE_ID" "sbx-<TICKET>" \
-  "~/work/artifacts/<TICKET>.json" "$NONCE" > /tmp/watch-<TICKET>.log 2>&1 &
+nohup ~/.fleet/watch-sandbox.sh <pane> "$HERDR_PANE_ID" "devin-<TICKET>" \
+  "branch <branch>" "$NONCE" > "$SCRATCH/watch-<TICKET>.log" 2>&1 &
 ```
 
-The same `$NONCE` must be in that ticket's brief. A watcher waiting on a nonce the agent
-was never told is a watcher that will time out at the end of the run.
-
-**Model.** There is no `ANTHROPIC_API_KEY` in the central env, so sandbox agents run
-`opencode` on DeepSeek, not Claude Code on Opus. If an Anthropic key is added, prefer
-`claude --dangerously-skip-permissions`; until then do not pretend the harness matches
-`fleet-dispatch`'s.
-
-**Permissions must be pre-granted.** opencode gates file access behind interactive
-`Allow once / Allow always / Reject` dialogs, and an unattended agent parks on one
-silently. Configure auto-approval before launch. Inside a disposable sandbox holding only a
-repo-scoped PAT, broad auto-approval is the correct trade — that isolation is the entire
-reason for running here instead of a local worktree.
-
-Confirm every agent actually started before touching the tracker. `herdr agent list` shows
-the pane's `cwd` as the **local** path, not the sandbox's, so it cannot tell you the agent
-is in the right place. Verify inside instead:
-
-```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cd ~/work/repo && git branch --show-current'
-```
+The fourth argument is only echoed back in the push; there is no artifact file on this
+substrate — the PR is the artifact.
 
 Then move the tickets to `In Progress`, restamp labels `[queued]` → `[running]`, and set
 your own tab to `[deploy 0/<total>] <batch name>`.
 
+**If a session refuses to start** — a concurrency cap, a usage limit, an auth failure —
+stop launching and tell the user which tickets did not start. Do not quietly run a smaller
+fleet, and do not fall back to local worktrees: the user chose this skill so the work
+would stay off their machine.
+
 ## 5. Manage while they run
 
-**Never poll.** Do not loop over `herdr agent list`, `pane read`, or the sandbox API to
-discover whether work advanced. The watcher blocks server-side on `wait-output` and pushes
-into your pane when something happens; that is the whole design, and it costs no tokens.
-A hand-rolled shell loop (`for`/`while` + `sleep` + file or pane check) is polling too,
-and it is worse: it occupies your turn, so any push queued during the loop is delivered
-only after the loop ends. End your turn and wait for the wake-up.
+**Never poll.** Do not loop over `herdr agent list` or `pane read` to discover whether
+work advanced. The watcher blocks server-side on `wait-output` and pushes into your pane
+when the marker appears; that is the whole design, and it costs no tokens. A hand-rolled
+shell loop is polling too, and worse: it occupies your turn, so a push queued during the
+loop is delivered only after it ends. End your turn and wait for the wake-up.
 
-Understand precisely what the push is, because it is not what `fleet-dispatch` does: the
-sandboxed agent **cannot reach you**. It prints a marker to its own terminal. The watcher
-sees it and calls `herdr agent prompt <your-pane>`, which types into your session and wakes
-you. If you skip the watcher, the only way to learn anything is to poll — the one thing
-this skill forbids.
+The cloud agent **cannot reach you**. It prints a marker in its final message; the CLI
+streams that into the pane; the watcher sees it and calls `herdr agent prompt <your-pane>`.
+Skip the watcher and the only way to learn anything is to poll.
 
 Progress snapshots, the 10-cell bar, the settled definition, and the stage-tag label
-lifecycle are all unchanged from `fleet-dispatch` §5, with one extra column worth
-surfacing when a run drags: elapsed sandbox time, because it is money.
+lifecycle are unchanged from `fleet-dispatch` §8.
 
-To send a running sandbox agent a correction, use the pane, not `agent prompt`:
+To send a running session a correction, type into its pane — `herdr agent prompt <pane>
+"<one line>"`, or `pane run` + `send-keys enter` — and confirm it landed by reading the
+pane; do not trust your own echo.
 
-```sh
-herdr pane run <pane> "<one line>"
-herdr pane send-keys <pane> enter
-```
-
-Confirm it landed by reading the pane; do not trust your own echo.
-
-**A `blocked` state you did not push is probably a permission dialog.** The watcher reports
-`Permission required` as blocked. Read the pane, answer with `send-keys`, and fix the
-auto-approval config before the next batch rather than hand-clearing modals all run.
+**A `blocked` state you did not push is probably a prompt on the pane** — most often a
+request to use your local machine (bite #4). Read it. Deny local access; answer anything
+else from the ticket, or pass it to the user if it is a product decision.
 
 ## 6. Verify — do not trust the report
 
-Unchanged from `fleet-dispatch` §6: read PR metadata from `gh`, check the diff scope, check
-each landmine, check the ownership boundary held. Report the SHA you read from `gh`, never
-the one the agent told you.
-
-Collect each artifact over SSH rather than reading it off the pane — the screen wraps and
-pads long lines, which silently corrupts anything you scrape:
+Unchanged from `fleet-dispatch` §9: read PR metadata from `gh`, check the diff scope,
+check each landmine, check the ownership boundary held. Report the SHA you read from `gh`,
+never the one the agent told you.
 
 ```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cat ~/work/artifacts/<TICKET>.json'
+gh pr list --head <branch> --state all --json number,baseRefName,headRefOid,url
 ```
 
-For a batch of more than two PRs, hand this to `fleet-review` as usual.
+`baseRefName` must be the root branch. A PR into `main` is retargeted
+(`gh pr edit <n> --base <root>`) before anything else happens to it.
+
+Everything in the session's final message — test output, screenshots, "all green" — is a
+claim. You cannot see the VM, so the PR diff and CI are your only first-hand evidence. For
+a batch of more than two PRs, hand this to `fleet-review`, which runs its own macOS device
+pass on iOS frontend PRs.
 
 ## 7. Land them
 
-Entirely unchanged from `fleet-dispatch` §7 — this all happens locally against the remote
-branches the agents pushed. Merge the first lander, rebase siblings one at a time, run lint
-and typecheck between merges, grep for silently auto-merged duplicate declarations.
+Entirely unchanged from `fleet-dispatch` §10 — this happens against the remote branches
+the sessions pushed. Merge the first lander into the root branch, handle siblings one at a
+time, run lint and typecheck between merges, grep for silently auto-merged duplicate
+declarations. The run ends with one root → `main` PR that you do not merge.
 
-Sandboxes are irrelevant here, and by this point most should already be torn down.
+## 8. Close the loop, then account for every session
 
-## 8. Close the loop, then prove nothing is billing
+Settle the tracker exactly as `fleet-dispatch` §11 requires.
 
-Settle the tracker exactly as `fleet-dispatch` §8 requires.
+Then, per ticket, in this order:
 
-Then tear down. **The order matters** — revoke access before destroying, so a sandbox that
-fails to delete is at least not reachable:
+1. **Confirm the work is on GitHub.** The PR exists, its head SHA is the one you verified,
+   and it is merged into the root branch or deliberately left open. A session whose work
+   never reached a PR holds the only copy — leave it alone and report it.
+2. **Tell the session it is finished**, so it does not keep working on a merged branch:
+   `herdr agent prompt <pane> "This ticket is complete. Stop here and do nothing further."`
+3. **Close the pane**: `herdr pane close <pane>`.
+4. **Stop its watcher** if it is still waiting: `pkill -f "watch-sandbox.sh <pane>"`.
 
-```sh
-herdr pane release-agent <pane> --source fleet-sbx --agent opencode
-herdr pane close <pane>
-curl -sS -X DELETE -H "Authorization: Bearer $DAYTONA_API_KEY" \
-  "https://app.daytona.io/api/sandbox/<id>/ssh-access"
-daytona delete fleet-<TICKET>
-```
-
-Before deleting any sandbox, confirm its work is actually safe — this is the destructive
-step, and unlike a worktree there is no recovering it:
-
-```sh
-~/.fleet/sbx-launcher.sh fleet-<TICKET> 'cd ~/work/repo && git status --porcelain && git log --oneline origin/<branch>..HEAD'
-```
-
-Both must be empty. Uncommitted changes or unpushed commits mean unlanded work: stop, report
-it, and leave that sandbox alone. Deleting it destroys the only copy.
-
-**Then verify the batch is gone.** Four HTTP 200s are not proof; re-read the state:
-
-```sh
-curl -sS -H "Authorization: Bearer $DAYTONA_API_KEY" https://app.daytona.io/api/sandbox \
- | python3 -c "import sys,json;i=json.load(sys.stdin).get('items',[]);print('CLEAN' if not i else i)"
-```
-
-Also `pkill -f watch-sandbox.sh` for any watcher still blocked on a nonce that will never
-arrive, and delete the local launcher/token files if you wrote any.
-
-You have not finished the run until this check returns clean. Report the final sandbox
-count and the approximate spend alongside what landed.
+Closing the pane does not end the session, and this skill has no verified CLI command that
+does: `devin --help` lists `devin rm` ("Delete a session by id or name") without saying
+whether it applies to cloud sessions, so do not run it on a guess. Put every session URL
+in the report and say plainly that the user can archive them in the Devin web app.
 
 ## Reporting to the user
 
-As `fleet-dispatch`, plus two things that only exist here:
+As `fleet-dispatch`, plus what only exists here:
 
-- **What it cost.** Sandbox-hours and approximate dollars.
-- **What is still up, if anything.** If you left a sandbox alive because its work was
-  unlanded, say so loudly and say what it costs per hour. A sandbox the user does not know
-  about is the worst outcome this skill can produce.
+- **Every session, by URL**, with its ticket, platform (Linux/macOS), and outcome.
+- **What is still open.** A session left alone because its work was unlanded, or a ticket
+  that never started because macOS was unavailable or a limit was hit — say so at the top.
+- **Any `# UNVERIFIED` line you ran**, and what it actually did, so the reference can be
+  corrected.
 
 Be explicit about the difference between "I verified this" and "the agent claimed this."
-That distinction matters more here than locally: you cannot see the sandbox's filesystem
-without asking it, and everything you know about the run arrived through a marker on a
-screen.
+That distinction matters more here than locally: you cannot see the VM's filesystem, and
+everything you know about the run arrived as text on a screen or as a PR on GitHub.

@@ -1,7 +1,7 @@
 ---
 name: fleet-review
 description: |
-  Review every PR a fleet-dispatch run produced, in one pass — a Workflow fan-out of one subagent per PR per dimension, plus the cross-PR checks a single-branch review cannot make: measured merge-order simulation, ownership-boundary violations, and two agents inventing the same thing twice. Audits each agent's own verification claims rather than believing them. Use when a fleet has finished and the user wants the PRs checked before landing, or asks to "review what the agents did", "review these PRs", or "check the fleet's work".
+  Review every PR a fleet-dispatch run produced, in one pass — a Workflow fan-out of one subagent per PR per dimension, plus the cross-PR checks a single-branch review cannot make: measured merge-order simulation, ownership-boundary violations, and two agents inventing the same thing twice. Audits each agent's own verification claims rather than believing them. For an iOS app, frontend PRs also get a device pass in a `devin --cloud` session switched to macOS (`/platform macos`) before the prompt is pasted. Use when a fleet has finished and the user wants the PRs checked before landing, or asks to "review what the agents did", "review these PRs", or "check the fleet's work".
 allowed-tools:
   - Bash
   - Read
@@ -128,7 +128,9 @@ Unpushed commits or a dirty tree mean real work is stranded. Say so loudly — `
 
 **Smoke-test the claims dimension once, before staffing it.** The `claims` dimension re-runs each PR's verification, and it is the most expensive dimension and the one most likely to produce confident garbage. A linked worktree may have no `node_modules`, in which case every claims agent reports a failure that is an artifact of the checkout, not the code. Run the gates once in one worktree first. If they cannot run there, either fix it once centrally or drop the dimension — and then `claims` findings are **not** merge blockers this run. Say which.
 
-**Measure the merge order; do not predict it.** An LLM ranking a findings list is not a merge order. Simulate it, in Bash, and feed the measured result into the workflow:
+**Measure the merge order; do not predict it.** An LLM ranking a findings list is not a merge order. Simulate it, in Bash, and feed the measured result into the workflow.
+
+Simulate against the branch the PRs will actually merge into — their `baseRefName`. For a `fleet-dispatch` run that is the run's root branch (`fleet/<batch-slug>`), not `main`: substitute `origin/<root>` for every `origin/main` below, and in the §0 stranded-work check. Simulating against `main` would miss everything earlier waves already landed on the root.
 
 ```sh
 # Fetch every head under a private namespace — no branches, no remotes, no checkout
@@ -184,7 +186,9 @@ Typecheck is a separate gate from tests, always. A duplicate object key passes a
 
 ## 3. The workflow
 
-Invoking this skill is the user's opt-in to multi-agent orchestration. **Tell them the agent count before launching**: roughly `4N + C + 3 + 1` — four dimensions per PR, one verifier per candidate blocking finding, three cross-PR lenses, one synthesis. A four-PR fleet is ~25 agents. A twelve-PR fleet is ~70, and at that size ask before spending it.
+Invoking this skill is the user's opt-in to multi-agent orchestration. **Tell them the agent count before launching**: roughly `4N + C + 3 + 1` — four dimensions per PR, one verifier per candidate blocking finding, three cross-PR lenses, one synthesis. A four-PR fleet is ~25 agents. A twelve-PR fleet is ~70, and at that size ask before spending it. Add `+ D` Devin Cloud macOS sessions when §3a applies — one per iOS frontend PR — and say that number too.
+
+If `fleet-dispatch` handed you this batch from a **preapproved run** (its §Preapproved runs), state the counts and proceed; do not ask, at any size. Preapproval reaches you only through that handoff or the user's own words in this invocation — never infer it.
 
 ```js
 export const meta = {
@@ -253,6 +257,64 @@ Contract details that bite:
 - **The result is not shown to the user, and the completion notification truncates it.** Read the full output file or `journal.jsonl` before writing your summary, or you will drop whole PRs' findings and never know.
 - Concurrency caps at `min(16, cores-2)`; a 70-agent run queues rather than stampedes.
 
+## 3a. iOS frontend PRs get a device pass on a macOS Devin Cloud session
+
+Workflow subagents read diffs. None of them can see a screen, so a PR that compiles, passes
+its tests, and renders a broken view goes through all four dimensions clean. When both of
+these hold, the PR also gets a device pass:
+
+- **The repo is an iOS app** — an `.xcodeproj`/`.xcworkspace`, a native `ios/` directory,
+  or an Expo/React Native app with an iOS target.
+- **The PR is a frontend change** — its file list (`gh pr view <n> --json files`) touches
+  views, screens, components, navigation, styles, or assets. A PR that is only API,
+  data-layer, config, or test code does not qualify, in an iOS repo or anywhere else.
+
+One `devin --cloud` session per qualifying PR. Launch them **before** the Workflow so the
+two overlap. The order inside each session is fixed, because the OS is locked by the first
+message and cannot be changed afterwards:
+
+```sh
+herdr pane split --current --direction right --no-focus
+herdr pane rename <pane> "[review] PR #<n> device pass"
+
+# 1. the cloud REPL, bare — never -p or --prompt-file, which send the first message at once
+herdr pane run <pane> "devin --cloud"
+
+# 2. FIRST thing typed into the session: switch it to the macOS VM
+herdr pane run <pane> "/platform macos"
+herdr pane send-keys <pane> enter
+herdr pane read <pane> --source recent-unwrapped --lines 40   # must show macOS selected
+
+# 3. only then, paste the full prompt
+herdr agent prompt <pane> "$(cat "$SCRATCH/prompts/review-pr-<n>.md")"
+```
+
+Read the pane after step 2 before doing step 3. If `/platform` opens a picker, choose macOS
+in it. If macOS is not offered, **do not send the prompt** — close the pane and record that
+the device pass did not run for that PR. A simulator check done on Linux is not a check.
+
+**The full prompt** is the "Review a pull request" shape from
+[`../fleet-dispatch/devin-prompts.md`](../fleet-dispatch/devin-prompts.md), with the Devin
+Cloud reporting block. It must stand alone — the VM sees nothing on your disk:
+
+- the repository, the PR number, and the head SHA you read from `gh`
+- the ticket body and acceptance criteria, inline
+- the repo's own build-and-run steps for the Simulator, from its `AGENTS.md`
+- which screens and flows the diff changed, and what each should now do
+- read-only: no commits, no pushes, no PR comments, no approval, no closing
+- record the run, and return findings as a list — screen, what is wrong, evidence, and
+  whether it contradicts the ticket — followed by the handoff marker
+
+Everything else about driving the session — the nonce and why the assembled marker must
+not appear in the prompt, the watcher, reattaching to a session whose pane died, denying a
+request to use your local machine, and accounting for sessions at the end — is
+`fleet-deploy` §3–§5 and §8. Follow it there rather than from a second copy here.
+
+Device findings are claims like every other subagent's. Look at the recording or
+screenshots yourself before one blocks a merge. If a session has not reported by the time
+the Workflow's synthesis is in, say "device pass still running for #<n>" in the report;
+do not hold the rest of the review for it, and do not report the PR as device-checked.
+
 ## 4. What only shows up between branches
 
 These are the reason this skill exists. None are visible reviewing one PR.
@@ -267,9 +329,9 @@ These are the reason this skill exists. None are visible reviewing one PR.
 
 Be strict about the difference between a defect and a preference, because a false blocker costs an agent a rerun and costs you credibility.
 
-**Blocks:** an ownership violation; a collision with no resolution; a scope breach that drags unrelated files into the diff; a spec finding where the PR does not do what the ticket asked; a `claims` finding where stated verification does not reproduce — *unless* the §0 smoke test failed, in which case claims findings are advisory and you say so.
+**Blocks:** an ownership violation; a collision with no resolution; a scope breach that drags unrelated files into the diff; a spec finding where the PR does not do what the ticket asked; a `claims` finding where stated verification does not reproduce — *unless* the §0 smoke test failed, in which case claims findings are advisory and you say so; a §3a device finding you confirmed from the evidence where the app does not build, crashes on a changed screen, or visibly fails an acceptance criterion.
 
-**Does not block:** smell-baseline judgement calls, pre-existing failures the agent inherited and declared, and anything a verifier refuted. Refuted findings still get reported, marked refuted — the user should see what was considered and dismissed.
+**Does not block:** smell-baseline judgement calls, a device finding about look and feel that the ticket does not specify, pre-existing failures the agent inherited and declared, and anything a verifier refuted. Refuted findings still get reported, marked refuted — the user should see what was considered and dismissed.
 
 ## 6. Tracker state — you own exactly one transition
 
@@ -283,7 +345,7 @@ Do not dispatch rework yourself. `fleet-task` unconditionally opens a *new* PR a
 
 Lead with the merge order and what blocks it. Then, per PR: verdict, blocking findings with evidence, refuted findings marked as such.
 
-State plainly which dimensions actually ran — if the claims smoke test failed, the sentence "verification was not re-run this pass" belongs near the top, not in a footnote. A review that quietly skipped its most important dimension while reporting a clean bill is the worst output this skill can produce.
+State plainly which dimensions actually ran — if the claims smoke test failed, the sentence "verification was not re-run this pass" belongs near the top, not in a footnote. A review that quietly skipped its most important dimension while reporting a clean bill is the worst output this skill can produce. The same goes for the §3a device pass: for each iOS frontend PR, say whether it ran on macOS, is still running, or did not run and why, and list each session's URL.
 
 Separate what you verified from what a subagent reported. You did not personally re-derive 70 agents' findings; say which ones you would check before acting on them.
 
