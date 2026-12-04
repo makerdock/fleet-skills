@@ -2,7 +2,7 @@
 
 Canonical home for the fleet orchestration agent skills. Each skill is a folder with a `SKILL.md`.
 
-`fleet-dispatch` depends on the `to-issues` skill for slicing (from the [Matt Pocock engineering skills](https://github.com/mattpocock/skills); run `/setup-matt-pocock-skills` once per repo to configure its tracker). It supplies the vertical-slice decomposition and `Blocked by` edges; `fleet-dispatch` layers the file-collision graph and wave scheduling on top. By default the fleet mirrors the orchestrating session's harness and model: on Claude Code, planning agents run Fable via the Workflow tool and execution agents run Opus in YOLO mode; on other hosts (e.g. OpenCode), Herdr panes run the same CLI/model as the orchestrator. A repo can pin its own per-role recipe in a committed `.fleet` file instead (see [Project config](#project-config)). Trackers: Linear via MCP, or GitHub issues via `gh` with labels as the state machine.
+`fleet-dispatch` depends on the `to-tickets` skill for slicing (from the [Matt Pocock engineering skills](https://github.com/mattpocock/skills); run `/setup-matt-pocock-skills` once per repo to configure its tracker). It supplies the vertical-slice decomposition and `Blocked by` edges; `fleet-dispatch` layers the file-collision graph and wave scheduling on top. By default the fleet mirrors the orchestrating session's harness and model: on Claude Code, planning agents run Fable via the Workflow tool and execution agents run Opus in YOLO mode; on other hosts (e.g. OpenCode), Herdr panes run the same CLI/model as the orchestrator. A repo can pin its own per-role recipe in a committed `.fleet` file instead (see [Project config](#project-config)). Trackers: Linear via MCP, or GitHub issues via `gh` with labels as the state machine.
 
 ## The one invariant
 
@@ -21,7 +21,7 @@ This holds on every harness — Claude Code, OpenCode, Herdr panes, Devin Cloud 
 | --- | --- |
 | [fleet-planner](./fleet-planner/SKILL.md) | Turn a batch of tracker tickets (Linear or GitHub issues) into implementation-ready PRDs via parallel planning agents. |
 | [fleet-researcher](./fleet-researcher/SKILL.md) | One planning subagent: a single code-grounded audit, PRD draft, or adversarial verification assignment. |
-| [fleet-dispatch](./fleet-dispatch/SKILL.md) | Slice a plan into issues with `to-issues`, derive a blocks/collides dependency graph, schedule it into conflict-free waves, and run each wave in parallel — one agent per herdr worktree, each producing its own PR. |
+| [fleet-dispatch](./fleet-dispatch/SKILL.md) | Slice a plan into issues with `to-tickets`, derive a blocks/collides dependency graph, schedule it into conflict-free waves, and run each wave in parallel — one agent per herdr worktree, each producing its own PR. |
 | [fleet-task](./fleet-task/SKILL.md) | One implementation subagent: a single ticket end to end in a dedicated worktree, delivered as one PR. |
 | [fleet-review](./fleet-review/SKILL.md) | Review every PR a fleet run produced in one pass, including cross-PR checks (merge order, ownership boundaries, duplication). |
 | [install-fleet](./install-fleet/SKILL.md) | Install every fleet skill into each harness present on this machine and reconcile herdr's agent-state integrations. Doubles as a drift doctor. |
