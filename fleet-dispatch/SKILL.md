@@ -1,7 +1,7 @@
 ---
 name: fleet-dispatch
 description: |
-  Take a plan, PRD, or batch of tickets all the way to merged code: slice it into tracer-bullet issues with the `to-issues` skill, derive a dependency graph of what blocks what and what collides with what, schedule the issues into conflict-free waves, then run each wave in parallel — one Claude Code Opus agent in YOLO mode per herdr worktree, each producing its own PR into a per-run root branch cut from main. When every wave has landed on the root branch, the orchestrator raises one PR from it to main for human review. Covers slicing, wave planning, the root branch, ownership boundaries, monitoring, verifying what agents claim, keeping Linear or GitHub ticket statuses current through the run, per-wave merge order, the final PR, and cleanup. Use when the user wants a feature built by parallel agents, hands over a plan or a batch of ready tickets, or asks to "spawn agents for these".
+  Take a plan, PRD, or batch of tickets all the way to merged code: slice it into tracer-bullet issues with the `to-tickets` skill, derive a dependency graph of what blocks what and what collides with what, schedule the issues into conflict-free waves, then run each wave in parallel — one Claude Code Opus agent in YOLO mode per herdr worktree, each producing its own PR into a per-run root branch cut from main. When every wave has landed on the root branch, the orchestrator raises one PR from it to main for human review. Covers slicing, wave planning, the root branch, ownership boundaries, monitoring, verifying what agents claim, keeping Linear or GitHub ticket statuses current through the run, per-wave merge order, the final PR, and cleanup. Use when the user wants a feature built by parallel agents, hands over a plan or a batch of ready tickets, or asks to "spawn agents for these".
 allowed-tools:
   - Bash
   - Read
@@ -22,13 +22,13 @@ human review and is merged from there.
 The run has three parts, and skipping the first two is what turns a parallel fleet into a
 merge-conflict cleanup job:
 
-1. **Slice** (§0) — every run goes through the `to-issues` skill, even when tickets already exist.
+1. **Slice** (§0) — every run goes through the `to-tickets` skill, even when tickets already exist.
 2. **Schedule** (§1–§2) — a dependency graph over two edge types, collapsed into waves.
 3. **Execute** (§3–§11) — one wave at a time; inside a wave, all agents at once. Every
    ticket PR targets the root branch (see "The run's root branch" below), and §11 closes
    the run with one root → `main` PR.
 
-The companion skill `fleet-task` is what each spawned agent runs. Keep the two in sync: this skill decides *what* goes in a brief, that one defines *how* the agent behaves. `to-issues` supplies the slicing method; this skill supplies the collision and wave logic on top of it.
+The companion skill `fleet-task` is what each spawned agent runs. Keep the two in sync: this skill decides *what* goes in a brief, that one defines *how* the agent behaves. `to-tickets` supplies the slicing method; this skill supplies the collision and wave logic on top of it.
 
 ## `main` is never yours to modify
 
@@ -154,7 +154,7 @@ breakdown, the dependency graph, the wave plan, every ticket, the root branch na
 intended issue-creation, root-branch creation, worktree, unattended-agent, commit, push,
 PR (ticket PRs into the root branch, one final root → `main` PR), tracker, review, merge
 into the root branch, and cleanup actions. State plainly that you will **not** merge the
-final PR into `main` — it is left for human review. The `to-issues` approval quiz (§0) is folded into this request — one
+final PR into `main` — it is left for human review. The `to-tickets` approval quiz (§0) is folded into this request — one
 message, one approval, covering both the breakdown and the run. Obtain every explicit approval required by repository or safety rules
 for those enumerated changes in that single request. Once granted, continue autonomously
 until the fleet reaches a terminal outcome. Ask again only when an action falls outside
@@ -440,7 +440,7 @@ Rules that keep this honest:
   omitted fields alone. The two exceptions are both scheduling data this skill owns:
   publishing the issue in §0, and correcting a `## Touches` or `## Wave` section when the
   schedule changes (§9, §11). Never rewrite `What to build` or `Acceptance criteria` —
-  those belong to `to-issues` and `fleet-planner`.
+  those belong to `to-tickets` and `fleet-planner`.
 - **Never move a ticket to `Done` off an agent's claim.** `Done` requires a merge commit
   you read from `gh`, not a report line.
 - **Merged into the root branch is not `Done`.** A ticket is done when its code is on
@@ -461,20 +461,25 @@ Rules that keep this honest:
 
 If the batch is not on Linear, do the equivalent on whatever tracker it is on (the GitHub path above for GitHub issues), and say so.
 
-## 0. Slice the work with `to-issues`
+## 0. Slice the work with `to-tickets`
 
 **Every run starts here**, whatever the input looked like — a plan, a PRD, a parent issue,
 a paragraph the user typed, or a batch of tickets someone else already wrote. All of it
-goes through the `to-issues` skill before a worktree exists.
+goes through the `to-tickets` skill before a worktree exists.
 
 This is not tidiness. The wave plan in §2 is computed from slice boundaries and
 `Blocked by` edges; you cannot compute it from tickets whose boundaries you never
 examined. A batch that arrives pre-written still gets sliced — you are validating the
 boundaries, not doubting the author.
 
-Read `to-issues` and follow its process. Three things change for a fleet run.
+Read `to-tickets` and follow its process. It replaced `to-issues` (merged with `to-plan`)
+in mattpocock/skills, and it is marked `disable-model-invocation: true`, so the Skill tool
+will not load it for you: read its `SKILL.md` directly — find it with
+`find ~/.claude/plugins ~/.claude/skills ~/.agents/skills -path '*to-tickets/SKILL.md' 2>/dev/null`.
+If no copy exists, stop and tell the user to install `mattpocock-skills`; do not improvise
+the slicing method. Three things change for a fleet run.
 
-**The quiz folds into the preflight.** `to-issues` step 4 asks the user to approve the
+**The quiz folds into the preflight.** `to-tickets` step 4 asks the user to approve the
 breakdown interactively. Do not run that as its own round trip and then ask for preflight
 approval again. Hold the breakdown, finish §1 and §2, and put the slices, the dependency
 graph, and the wave plan into the **single** preflight message the Autonomous run contract
@@ -494,17 +499,18 @@ in the preflight how the two line up:
 Never close or silently rewrite an existing ticket. Splitting means new child issues plus
 a comment on the parent. The preflight approval is what authorizes those writes.
 
-**Publish through the fleet's tracker, not `to-issues`' own.** `to-issues` resolves the
-tracker from `docs/agents/issue-tracker.md`; fleet-dispatch resolves it from the
+**Publish through the fleet's tracker, not `to-tickets`' own.** `to-tickets` resolves the
+tracker from the `### Issue tracker` block that `/setup-matt-pocock-skills` writes into
+`CLAUDE.md` / `AGENTS.md`; fleet-dispatch resolves it from the
 environment (Linear MCP tools → Linear, else `gh repo view` → GitHub issues — see "The
 tracker must reflect reality"). Where the two disagree, the fleet's resolution wins and
 you say so in the preflight, because the entire run's state machine is built on it. The
-ready-state label is the one place they already agree: `to-issues` publishes with the
+ready-state label is the one place they already agree: `to-tickets` publishes with the
 triage vocabulary's ready label (`ready-for-agent` by default), which is exactly what
 fleet-dispatch expects to pick up.
 
 Publish in dependency order (blockers first) so `Blocked by` can reference real
-identifiers, exactly as `to-issues` says.
+identifiers, exactly as `to-tickets` says.
 
 ### Slices are sub-issues, and they do not go in the cycle
 
@@ -548,7 +554,7 @@ reasoning is identical — the commitment is the parent.
 
 ### Extend the issue body with what the fleet needs
 
-`to-issues`' template carries Parent / What to build / Acceptance criteria / Blocked by.
+`to-tickets`' template carries Parent / What to build / Acceptance criteria / Blocked by.
 A fleet run needs two more sections, published **into the issue body** so a later run — or
 a human, or `fleet-review` — can reconstruct the schedule without re-deriving it:
 
@@ -582,7 +588,7 @@ pile-up:
 
 | Edge | Means | Source | Consequence |
 |---|---|---|---|
-| **blocks** | B cannot be *built* until A exists — B needs A's schema, endpoint, or type | `to-issues`' `Blocked by`, per slice | B must land in a strictly later wave than A |
+| **blocks** | B cannot be *built* until A exists — B needs A's schema, endpoint, or type | `to-tickets`' `Blocked by`, per slice | B must land in a strictly later wave than A |
 | **collides** | B and A can be built independently but *write the same surface* | derived here, from the `Touches` sets | A and B may not run in the same wave |
 
 `blocks` is directed and semantic. `collides` is undirected and physical. Waves come from

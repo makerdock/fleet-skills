@@ -1,7 +1,7 @@
 ---
 name: fleet-planner
 description: |
-  Turn a batch of tracker tickets (Linear or GitHub issues) into implementation-ready PRDs by running planning agents in parallel — the Claude Code Workflow tool on Claude Code, Herdr panes hosting the orchestrator's own harness everywhere else — re-verifying them against the codebase, drafting via the to-prd template, adversarially checking every claim, publishing back to the tracker, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
+  Turn a batch of tracker tickets (Linear or GitHub issues) into implementation-ready PRDs by running planning agents in parallel — the Claude Code Workflow tool on Claude Code, Herdr panes hosting the orchestrator's own harness everywhere else — re-verifying them against the codebase, drafting via the to-spec template, adversarially checking every claim, publishing back to the tracker, and keeping each ticket's status current as it is planned. Use when the user hands over several tickets to plan, wants a parent issue's subtasks fleshed out, or asks to "write PRDs for these".
 allowed-tools:
   - Bash
   - Read
@@ -278,7 +278,7 @@ export const meta = {
 
 const TICKETS = args.tickets          // [{ id, scope }]
 const CONTEXT = args.context          // staleness + ownership findings from step 1
-const TEMPLATE = args.template        // the to-prd template body
+const TEMPLATE = args.template        // the to-spec template body
 const STATES = args.states            // resolved team state names, e.g. { drafting: 'In Progress', planned: 'Todo' }
 const BASE = args.baseSha             // `git rev-parse origin/main`, read ONCE before the run
 
@@ -507,7 +507,7 @@ The one status decision that stays with the user: a ticket that turns out alread
 
 ## Appendix A: PRD template
 
-Pass this verbatim as `TEMPLATE` (it is the `to-prd` template, inlined so no cross-skill read is needed):
+Pass this verbatim as `TEMPLATE` (it is the `to-spec` template (formerly `to-prd`), inlined so no cross-skill read is needed):
 
 ```markdown
 ## Problem Statement
@@ -539,6 +539,8 @@ A list of implementation decisions that were made. This can include:
 - Specific interactions
 
 Do NOT include specific file paths or code snippets. They may end up being outdated very quickly.
+
+Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it within the relevant decision and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
 
 ## Testing Decisions
 
