@@ -109,7 +109,9 @@ you find yourself writing provisioning steps, stop.
 
 Identical to `fleet-dispatch`, including **§Preapproved runs**: when the user explicitly
 preapproved the run in the invocation, post the preflight as a notice and proceed without
-waiting. Otherwise the approved preflight authorizes the whole batch through launch,
+waiting. And **§Delegated approvals**: when the human's delegation file names a
+supervisor, send it the preflight and act on its approval, with the same human-only
+stops. Otherwise the approved preflight authorizes the whole batch through launch,
 orchestration, tracker transitions, verification, landing, and cleanup. Do not gate
 between phases.
 

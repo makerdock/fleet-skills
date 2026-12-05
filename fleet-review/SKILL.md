@@ -190,6 +190,8 @@ Invoking this skill is the user's opt-in to multi-agent orchestration. **Tell th
 
 If `fleet-dispatch` handed you this batch from a **preapproved run** (its §Preapproved runs), state the counts and proceed; do not ask, at any size. Preapproval reaches you only through that handoff or the user's own words in this invocation — never infer it.
 
+If it handed you the batch from a **delegated run** (its §Delegated approvals), the approved preflight already covers this review: state the counts and proceed. Invoked directly, with the human's delegation file naming a supervisor, ask that supervisor instead of the human when the size calls for asking, and act on its answer.
+
 ```js
 export const meta = {
   name: 'fleet-review',

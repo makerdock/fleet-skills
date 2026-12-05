@@ -93,6 +93,11 @@ falls outside that approved batch, is destructive or irreversible, needs a crede
 requires a material product decision, or is otherwise subject to a new explicit-approval
 rule. Batch related approval needs together instead of interrupting once per step.
 
+`fleet-dispatch` §Delegated approvals applies here unchanged: when the human's delegation
+file names a supervisor, send it the preflight and later questions instead of waiting on
+the human, and act on its approval. Destructive or irreversible actions, credentials, and
+production deploys still need the human's own decision, brought back by the supervisor.
+
 Do not poll subagents for progress. Every planning launch contract requires the child to
 push `HANDOFF_READY` or `BLOCKED` to the explicit parent pane, so after submitting the
 wave, yield or do other useful orchestration work until a child reports back. Do not

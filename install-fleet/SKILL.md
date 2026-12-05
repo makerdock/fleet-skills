@@ -38,6 +38,11 @@ These scripts are herdr-managed and carry a header saying so: *"managed by herdr
 reinstalling or updating the integration overwrites this file."* Never hand-edit one. The
 skill only ever calls `herdr integration install`.
 
+**Approval delegation (report only).** The doctor prints whether
+`~/.config/fleet/delegation` exists and which supervisor it names (`fleet-dispatch`
+§Delegated approvals), and flags an unknown approver or a group/world-writable file. It
+never creates or edits that file: only the human turns delegation on.
+
 ## Harness table
 
 | Key | Detected by | Skills dir | Mode |
@@ -84,6 +89,7 @@ not installed, which makes the doctor report a fixable problem that can never be
   not a skill in this repo is reported for a human to remove. A skills directory is not
   ours to garbage-collect, and one of these was a 30 KB `fleet-skills.zip` that could have
   been the only copy of something.
+- **It never writes the delegation file**, not even with `--apply`.
 - **It never touches a herdr-managed hook script directly** — only
   `herdr integration install`.
 - **It does not install into `~/.agents/skills`.** That is the canonical shared store the
