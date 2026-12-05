@@ -1,7 +1,7 @@
 ---
 name: fleet-deploy
 description: |
-  Orchestrate several independent tickets in parallel, one unattended Devin Cloud session per ticket, each producing its own PR. The cloud fork of fleet-dispatch: a `devin --cloud` session on its own VM instead of a git worktree, a self-contained pasted prompt instead of a brief file, a watcher relaying a stdout marker instead of the agent calling herdr, and a macOS VM (`/platform macos` before the first message) for iOS work. Use when the user wants a batch of tickets implemented by cloud agents, says "deploy the fleet", or asks for fleet work that must not touch the local checkout.
+  Orchestrate several independent tickets in parallel, one unattended cloud agent per ticket (Instabox box, or Devin Cloud session), each producing its own PR. The cloud fork of fleet-dispatch: a `devin --cloud` session on its own VM instead of a git worktree, a self-contained pasted prompt instead of a brief file, a watcher relaying a stdout marker instead of the agent calling herdr, and a macOS VM (`/platform macos` before the first message) for iOS work. Use when the user wants a batch of tickets implemented by cloud agents, says "deploy the fleet", or asks for fleet work that must not touch the local checkout.
 allowed-tools:
   - Bash
   - Read
@@ -18,6 +18,14 @@ This is `fleet-dispatch` with the execution substrate swapped. **Read that skill
 anything not contradicted here** — slicing, waves, the root branch, ownership boundaries,
 verification, merge order, tracker discipline, and preapproved runs are unchanged. This
 file covers only what differs, and where it differs it wins.
+
+**Substrates.** This skill has two: **Devin Cloud** (everything below) and **Instabox**
+(one cloud box per ticket via Shephrd `spawn_worker` or the `instabox` CLI — launch,
+report-back, monitoring, cleanup and cost caps in [`instabox.md`](./instabox.md)). On
+Instabox, where this file mentions the `devin` CLI, the watcher, markers, nonces or
+panes, `instabox.md` replaces it; slicing, waves, ownership, verification, landing and the
+`main` rules still apply. Pick with `.fleet` `deploy.substrate` (default: `instabox`
+when a route is available).
 
 Each session is prompted from [`../fleet-dispatch/devin-prompts.md`](../fleet-dispatch/devin-prompts.md):
 one task shape per ticket, wrapped in the fleet envelope, with the Devin Cloud reporting

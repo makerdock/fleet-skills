@@ -26,6 +26,10 @@ This holds on every harness — Claude Code, OpenCode, Herdr panes, Devin Cloud 
 | [fleet-review](./fleet-review/SKILL.md) | Review every PR a fleet run produced in one pass, including cross-PR checks (merge order, ownership boundaries, duplication). |
 | [install-fleet](./install-fleet/SKILL.md) | Install every fleet skill into each harness present on this machine and reconcile herdr's agent-state integrations. Doubles as a drift doctor. |
 
+## Running in the cloud (Instabox)
+
+Per-ticket, planning and review agents can run in Instabox cloud boxes instead of local herdr worktrees, so a fleet no longer loads the user's machine. Inside Shephrd the orchestrator calls `spawn_worker(runner: "cloud", base: fleet/<slug>)` once per ticket and needs no configuration; outside it, a signed-in `instabox` CLI or the Workspace agent is needed. See [fleet-deploy/instabox.md](./fleet-deploy/instabox.md).
+
 ## Project config
 
 A repo the fleet operates on can pin its own agent recipe in a `.fleet` file at its root, so "run the execution fleet on OpenCode GLM" survives across dispatches instead of being re-stated in natural language every time. Plain text, one `key = value` per line, `#` comments; the skills read it with `grep`/`sed`, never a parser. One key triplet per role:
@@ -35,7 +39,7 @@ A repo the fleet operates on can pin its own agent recipe in a `.fleet` file at 
 | `planner.kind` / `planner.model` / `planner.flags` | fleet-planner's research/draft/verify subagents |
 | `task.kind` / `task.model` / `task.flags` | fleet-dispatch's execution agents |
 | `review.*` | fleet-review agents |
-| `deploy.*` | fleet-deploy agents |
+| `deploy.*` | fleet-deploy agents; `deploy.substrate` (`instabox` \| `devin` \| `local`) and `deploy.max_boxes` (default 6) pick and cap the cloud substrate |
 | `default.*` | fallback for any role not given its own keys |
 | `<role>.fallback.*` | a second recipe for that role, taken only when the primary cannot run |
 

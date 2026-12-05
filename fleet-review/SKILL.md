@@ -11,6 +11,11 @@ allowed-tools:
 
 # Fleet review
 
+**Substrate.** On an Instabox run (`fleet-deploy/instabox.md`), review agents are cloud Workers
+(`spawn_worker(runner: "cloud")`, base = the root branch) that read PRs through `gh` and
+return findings as a PR comment or a pushed artifact on a scratch branch; the cross-PR merge
+simulation runs in a Worker's own clone, never on the user's machine.
+
 You review a finished fleet. You do not implement fixes and you do not merge — you establish which of the N PRs are true, which two of them will destroy each other on contact, and in what order they should land. `fleet-dispatch` does the landing.
 
 This exists because reviewing N sibling PRs one at a time misses the entire class of defect that only appears *between* them. Use `/code-review` for one branch; use this when a fleet produced several at once.
