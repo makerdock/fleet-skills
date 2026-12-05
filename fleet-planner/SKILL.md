@@ -109,6 +109,19 @@ during it queues behind the loop and is delivered late — the loop delays the v
 it is waiting for. When you have nothing useful to do, end your turn and let the child's
 message wake you.
 
+## Substrate: Instabox cloud
+
+When the run's substrate is Instabox (see `fleet-deploy/instabox.md` §Choosing it), the audit,
+draft and verify agents are cloud Workers, not herdr panes or local `Workflow` agents: launch
+each with `spawn_worker(runner: "cloud", base: "main", read-only)` and a
+self-contained brief (ticket text, the pinned `origin/main` SHA, the output schema). A Worker
+has no shared checkout, so it returns its result by pushing one artifact file to a scratch
+branch `fleet-plan/<run>/<ticket>-<role>` (the one exception to "never create branches" — that
+branch holds only the artifact and is deleted at the end) and reporting the path with
+`report_to_workspace`. You read the artifact by ref (`git show origin/<branch>:<path>`), never
+by trusting the report text. Publishing to the tracker stays yours. Same cap and cleanup
+rules as `fleet-deploy/instabox.md`.
+
 ## Tooling
 
 Resolve three things the moment this skill is invoked, from the environment — never by asking the user, and never by probing mid-run:

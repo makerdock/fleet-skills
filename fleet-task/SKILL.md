@@ -15,6 +15,16 @@ You are implementing **one** ticket to completion in a worktree that already exi
 
 Your launch prompt gives you: the ticket ID, any available Linear/GitHub issue URL, a brief file, the orchestrator's pane id, and a report file. Read the brief first; it overrides anything here that conflicts. If an identifier or URL is absent, treat it as unavailable; never invent one.
 
+## On an Instabox box
+
+If you were started by `spawn_worker` (your brief says you run in a box, with no herdr, no
+orchestrator pane and no report file), the brief is your whole assignment. Skip §herdr and
+the report-file channels: commit, `git push -u origin HEAD` at every milestone (the box is
+deleted 24 h after it starts and nothing is copied back), open ONE PR into the base branch
+named in the brief, and report with `report_to_workspace` — `pr-opened` with the URL and
+screenshots of the change, then `done`. Everything else here (scope, ownership, verification,
+tracker updates, never touching `main`) applies unchanged.
+
 ## `main` is never yours to modify
 
 One rule outranks everything else here, on every harness, with no exceptions:

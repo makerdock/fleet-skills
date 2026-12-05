@@ -95,6 +95,18 @@ git worktree remove "$SCRATCH/main-ro"
 Detached means no branch is created and no branch pointer moves. Put it in the scratch
 directory, never inside the repo, and remove it when done.
 
+## Substrate: Instabox cloud by default
+
+Local herdr worktrees are the **fallback**, not the default. When the user's standing rule
+or the invocation says to run in the cloud, `.fleet` sets `deploy.substrate = instabox`, or a
+launch route is available (a Shephrd `spawn_worker` tool, or a signed-in `instabox` CLI),
+the per-ticket agents run in Instabox boxes: follow
+[`../fleet-deploy/SKILL.md`](../fleet-deploy/SKILL.md) and
+[`../fleet-deploy/instabox.md`](../fleet-deploy/instabox.md) for §5–§8 (no worktrees, a
+self-contained brief per ticket, report-back via `report_to_workspace` and the PR). Slicing,
+waves, the root branch, verification, landing and the final PR below are unchanged.
+Never fall back to local worktrees silently; if no cloud route works, stop and say so.
+
 ## The run's root branch
 
 **Every run gets its own root branch, always** — even a one-wave, one-ticket run. Ticket
