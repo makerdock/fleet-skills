@@ -225,13 +225,40 @@ install_hooks() {
   done <<< "$(harness_table)"
 }
 
+# --- approval delegation ---------------------------------------------------
+# The human's standing word that a supervisor agent may approve fleet runs
+# (fleet-dispatch §Delegated approvals). Reported, never created or edited:
+# only the human writes it.
+report_delegation() {
+  f="${XDG_CONFIG_HOME:-$HOME/.config}/fleet/delegation"
+  note ""
+  note "== approval delegation =="
+  if [ ! -e "$f" ]; then
+    note "  off (no $f) — runs wait for the human"
+    return
+  fi
+  approver=$(sed -n 's/^approver:[[:space:]]*//p' "$f" | head -1 | tr -d '[:space:]')
+  case "$approver" in
+    shephrd-workspace-agent)
+      note "  on: approver = $approver ($f)" ;;
+    "")
+      advise "  ADVISORY $f has no approver: line — runs treat delegation as off" ;;
+    *)
+      advise "  ADVISORY $f names unknown approver '$approver' — runs treat delegation as off" ;;
+  esac
+  if [ -n "$(find "$f" -perm -g+w -o -perm -o+w 2>/dev/null)" ]; then
+    advise "  ADVISORY $f is writable by group/others — chmod 600 it"
+  fi
+}
+
 [ "$SKIP_SKILLS" = 1 ] || install_skills
 [ "$SKIP_HOOKS" = 1 ]  || install_hooks
+report_delegation
 
 echo ""
 if [ "$APPLY" = 1 ]; then
   echo "applied $CHANGED change(s). re-run without --apply to verify."
-  [ "$ADVISORY" -gt 0 ] && echo "$ADVISORY item(s) need a human — see STRAY above."
+  [ "$ADVISORY" -gt 0 ] && echo "$ADVISORY item(s) need a human — see STRAY / ADVISORY above."
   exit 0
 fi
 if [ "$DRIFT" -gt 0 ]; then
